@@ -29,6 +29,17 @@ class PreferencesController extends ChangeNotifier {
   static const _kFavBoard = 'melow_fav_board';
   static const _kFavMode = 'melow_fav_mode';
   static const _kHiddenRivals = 'melow_hidden_rivals';
+  static const _kReadReceipts = 'melow_read_receipts';
+  static const _kShowOnlineStatus = 'melow_show_online_status';
+  static const _kShowLastSeen = 'melow_show_last_seen';
+  static const _kMessagePreview = 'melow_message_preview';
+  static const _kInGameBanners = 'melow_in_game_banners';
+  static const _kDefaultCallSpeaker = 'melow_default_call_speaker';
+  static const _kCallVibration = 'melow_call_vibration';
+  static const _kMessageVibration = 'melow_message_vibration';
+  static const _kWhoCanCallMe = 'melow_who_can_call_me';
+  static const _kWhoCanMessageMe = 'melow_who_can_message_me';
+  static const _kAutoDownloadMedia = 'melow_auto_download_media';
 
   ThemeMode _themeMode;
   bool _soundEnabled;
@@ -38,6 +49,17 @@ class PreferencesController extends ChangeNotifier {
   int _favoriteBoardSize;
   String _favoriteMode;
   final Set<String> _hiddenRivals;
+  bool _readReceiptsEnabled = true;
+  bool _showOnlineStatus = true;
+  bool _showLastSeen = true;
+  bool _messagePreviewEnabled = true;
+  bool _inGameMessageBanners = true;
+  bool _defaultCallSpeaker = true;
+  bool _callVibrationEnabled = true;
+  bool _messageVibrationEnabled = true;
+  String _whoCanCallMe = 'friends'; // 'everyone' | 'friends' | 'nobody'
+  String _whoCanMessageMe = 'friends'; // 'everyone' | 'friends' | 'nobody'
+  bool _autoDownloadMedia = true;
 
   ThemeMode get themeMode => _themeMode;
   bool get soundEnabled => _soundEnabled;
@@ -47,6 +69,17 @@ class PreferencesController extends ChangeNotifier {
   int get favoriteBoardSize => _favoriteBoardSize;
   String get favoriteMode => _favoriteMode;
   Set<String> get hiddenRivals => Set.unmodifiable(_hiddenRivals);
+  bool get readReceiptsEnabled => _readReceiptsEnabled;
+  bool get showOnlineStatus => _showOnlineStatus;
+  bool get showLastSeen => _showLastSeen;
+  bool get messagePreviewEnabled => _messagePreviewEnabled;
+  bool get inGameMessageBanners => _inGameMessageBanners;
+  bool get defaultCallSpeaker => _defaultCallSpeaker;
+  bool get callVibrationEnabled => _callVibrationEnabled;
+  bool get messageVibrationEnabled => _messageVibrationEnabled;
+  String get whoCanCallMe => _whoCanCallMe;
+  String get whoCanMessageMe => _whoCanMessageMe;
+  bool get autoDownloadMedia => _autoDownloadMedia;
 
   Future<void> Function(Map<String, dynamic> prefs)? onCloudSync;
 
@@ -68,6 +101,17 @@ class PreferencesController extends ChangeNotifier {
           ..clear()
           ..addAll(hidden);
       }
+      _readReceiptsEnabled = sp.getBool(_kReadReceipts) ?? true;
+      _showOnlineStatus = sp.getBool(_kShowOnlineStatus) ?? true;
+      _showLastSeen = sp.getBool(_kShowLastSeen) ?? true;
+      _messagePreviewEnabled = sp.getBool(_kMessagePreview) ?? true;
+      _inGameMessageBanners = sp.getBool(_kInGameBanners) ?? true;
+      _defaultCallSpeaker = sp.getBool(_kDefaultCallSpeaker) ?? true;
+      _callVibrationEnabled = sp.getBool(_kCallVibration) ?? true;
+      _messageVibrationEnabled = sp.getBool(_kMessageVibration) ?? true;
+      _whoCanCallMe = sp.getString(_kWhoCanCallMe) ?? 'friends';
+      _whoCanMessageMe = sp.getString(_kWhoCanMessageMe) ?? 'friends';
+      _autoDownloadMedia = sp.getBool(_kAutoDownloadMedia) ?? true;
       notifyListeners();
     } catch (_) {
       // Fall back to defaults in tests or restricted environments.
@@ -105,6 +149,39 @@ class PreferencesController extends ChangeNotifier {
         ..clear()
         ..addAll((data['hiddenRivals'] as List).map((e) => e.toString()));
     }
+    if (data['readReceiptsEnabled'] is bool) {
+      _readReceiptsEnabled = data['readReceiptsEnabled'] as bool;
+    }
+    if (data['showOnlineStatus'] is bool) {
+      _showOnlineStatus = data['showOnlineStatus'] as bool;
+    }
+    if (data['showLastSeen'] is bool) {
+      _showLastSeen = data['showLastSeen'] as bool;
+    }
+    if (data['messagePreviewEnabled'] is bool) {
+      _messagePreviewEnabled = data['messagePreviewEnabled'] as bool;
+    }
+    if (data['inGameMessageBanners'] is bool) {
+      _inGameMessageBanners = data['inGameMessageBanners'] as bool;
+    }
+    if (data['defaultCallSpeaker'] is bool) {
+      _defaultCallSpeaker = data['defaultCallSpeaker'] as bool;
+    }
+    if (data['callVibrationEnabled'] is bool) {
+      _callVibrationEnabled = data['callVibrationEnabled'] as bool;
+    }
+    if (data['messageVibrationEnabled'] is bool) {
+      _messageVibrationEnabled = data['messageVibrationEnabled'] as bool;
+    }
+    if (data['whoCanCallMe'] is String) {
+      _whoCanCallMe = data['whoCanCallMe'] as String;
+    }
+    if (data['whoCanMessageMe'] is String) {
+      _whoCanMessageMe = data['whoCanMessageMe'] as String;
+    }
+    if (data['autoDownloadMedia'] is bool) {
+      _autoDownloadMedia = data['autoDownloadMedia'] as bool;
+    }
     notifyListeners();
   }
 
@@ -117,6 +194,17 @@ class PreferencesController extends ChangeNotifier {
         'favoriteBoardSize': _favoriteBoardSize,
         'favoriteMode': _favoriteMode,
         'hiddenRivals': _hiddenRivals.toList(growable: false),
+        'readReceiptsEnabled': _readReceiptsEnabled,
+        'showOnlineStatus': _showOnlineStatus,
+        'showLastSeen': _showLastSeen,
+        'messagePreviewEnabled': _messagePreviewEnabled,
+        'inGameMessageBanners': _inGameMessageBanners,
+        'defaultCallSpeaker': _defaultCallSpeaker,
+        'callVibrationEnabled': _callVibrationEnabled,
+        'messageVibrationEnabled': _messageVibrationEnabled,
+        'whoCanCallMe': _whoCanCallMe,
+        'whoCanMessageMe': _whoCanMessageMe,
+        'autoDownloadMedia': _autoDownloadMedia,
       };
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -178,6 +266,83 @@ class PreferencesController extends ChangeNotifier {
 
   bool isRivalHidden(String rivalryId) => _hiddenRivals.contains(rivalryId);
 
+  Future<void> setReadReceiptsEnabled(bool value) async {
+    if (_readReceiptsEnabled == value) return;
+    _readReceiptsEnabled = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setShowOnlineStatus(bool value) async {
+    if (_showOnlineStatus == value) return;
+    _showOnlineStatus = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setShowLastSeen(bool value) async {
+    if (_showLastSeen == value) return;
+    _showLastSeen = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setMessagePreviewEnabled(bool value) async {
+    if (_messagePreviewEnabled == value) return;
+    _messagePreviewEnabled = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setInGameMessageBanners(bool value) async {
+    if (_inGameMessageBanners == value) return;
+    _inGameMessageBanners = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setDefaultCallSpeaker(bool value) async {
+    if (_defaultCallSpeaker == value) return;
+    _defaultCallSpeaker = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setCallVibrationEnabled(bool value) async {
+    if (_callVibrationEnabled == value) return;
+    _callVibrationEnabled = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setMessageVibrationEnabled(bool value) async {
+    if (_messageVibrationEnabled == value) return;
+    _messageVibrationEnabled = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setWhoCanCallMe(String value) async {
+    if (_whoCanCallMe == value) return;
+    _whoCanCallMe = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setWhoCanMessageMe(String value) async {
+    if (_whoCanMessageMe == value) return;
+    _whoCanMessageMe = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setAutoDownloadMedia(bool value) async {
+    if (_autoDownloadMedia == value) return;
+    _autoDownloadMedia = value;
+    notifyListeners();
+    await _persist();
+  }
+
   /// Resets all local preferences to brand-new defaults (used on permanent account deletion).
   Future<void> resetAllSettingsToDefault() async {
     _themeMode = ThemeMode.system;
@@ -206,6 +371,17 @@ class PreferencesController extends ChangeNotifier {
       await sp.setInt(_kFavBoard, _favoriteBoardSize);
       await sp.setString(_kFavMode, _favoriteMode);
       await sp.setStringList(_kHiddenRivals, _hiddenRivals.toList());
+      await sp.setBool(_kReadReceipts, _readReceiptsEnabled);
+      await sp.setBool(_kShowOnlineStatus, _showOnlineStatus);
+      await sp.setBool(_kShowLastSeen, _showLastSeen);
+      await sp.setBool(_kMessagePreview, _messagePreviewEnabled);
+      await sp.setBool(_kInGameBanners, _inGameMessageBanners);
+      await sp.setBool(_kDefaultCallSpeaker, _defaultCallSpeaker);
+      await sp.setBool(_kCallVibration, _callVibrationEnabled);
+      await sp.setBool(_kMessageVibration, _messageVibrationEnabled);
+      await sp.setString(_kWhoCanCallMe, _whoCanCallMe);
+      await sp.setString(_kWhoCanMessageMe, _whoCanMessageMe);
+      await sp.setBool(_kAutoDownloadMedia, _autoDownloadMedia);
     } catch (_) {}
     final sync = onCloudSync;
     if (sync != null) {

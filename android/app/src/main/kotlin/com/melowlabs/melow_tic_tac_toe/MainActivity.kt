@@ -58,14 +58,34 @@ class MainActivity : FlutterActivity() {
 
         @Volatile
         var activeChatFriendUid: String? = null
+
+        @Volatile
+        private var currentInstance: MainActivity? = null
+
+        fun dispatchNativeCallControl(method: String) {
+            val inst = currentInstance ?: return
+            inst.mainHandler.post {
+                inst.notifChannel?.invokeMethod(method, null)
+            }
+        }
     }
 
     private var methodChannel: MethodChannel? = null
     private var notifChannel: MethodChannel? = null
     private var pendingAutoAnswerCallId: String? = null
+    private var pendingNavEvent: Map<String, String?>? = null
     private var pendingMicResult: MethodChannel.Result? = null
     private var pendingNotifResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Voice note (press-to-record / tap-to-record) state
+    private val voiceNoteRecording = AtomicBoolean(false)
+    private var voiceNoteRecord: AudioRecord? = null
+    private var voiceNoteThread: Thread? = null
+    private var voiceNoteBuffer: ByteArrayOutputStream? = null
+    private var voiceNoteStartMs: Long = 0L
+    private val voiceNotePlaying = AtomicBoolean(false)
+    private var voiceNoteTrack: AudioTrack? = null
 
     // Hands-free real-time full-duplex audio engine state
     private val relayRunning = AtomicBoolean(false)
@@ -116,12 +136,22 @@ class MainActivity : FlutterActivity() {
                         val title = call.argument<String>("title") ?: "New Message"
                         val body = call.argument<String>("body") ?: ""
                         val count = call.argument<Int>("count") ?: 1
+                        val chatId = call.argument<String>("chatId")
+                        val friendUid = call.argument<String>("friendUid")
+                        val friendName = call.argument<String>("friendName")
+                        val groupId = call.argument<String>("groupId")
+                        val isInvite = call.argument<Boolean>("isInvite") ?: false
                         MelowNotificationHelper.showMessageNotification(
                             this,
                             notifId,
                             title,
                             body,
-                            count
+                            count,
+                            chatId = chatId,
+                            friendUid = friendUid,
+                            friendName = friendName,
+                            groupId = groupId,
+                            isInvite = isInvite
                         )
                         result.success(true)
                     }
@@ -131,13 +161,40 @@ class MainActivity : FlutterActivity() {
                         val callerName = call.argument<String>("callerName") ?: "Friend"
                         val isGroupCall = call.argument<Boolean>("isGroupCall") ?: false
                         val groupName = call.argument<String>("groupName")
+                        val groupId = call.argument<String>("groupId")
                         MelowNotificationHelper.showCallNotification(
                             this,
                             callId,
                             callerName,
                             isGroupCall,
-                            groupName
+                            groupName,
+                            groupId
                         )
+                        result.success(true)
+                    }
+
+                    "showOngoingCallNotification" -> {
+                        val callId = call.argument<String>("callId") ?: "call"
+                        val participantName = call.argument<String>("participantName") ?: "Friend"
+                        val isMuted = call.argument<Boolean>("isMuted") ?: false
+                        val connectedAtMs = call.argument<Number>("connectedAtMs")?.toLong()
+                            ?: System.currentTimeMillis()
+                        val isGroupCall = call.argument<Boolean>("isGroupCall") ?: false
+                        val groupId = call.argument<String>("groupId")
+                        MelowNotificationHelper.showOngoingCallNotification(
+                            this,
+                            callId,
+                            participantName,
+                            isMuted,
+                            connectedAtMs,
+                            isGroupCall,
+                            groupId
+                        )
+                        result.success(true)
+                    }
+
+                    "cancelOngoingCallNotification" -> {
+                        MelowNotificationHelper.cancelOngoingCallNotification(this)
                         result.success(true)
                     }
 
@@ -173,6 +230,12 @@ class MainActivity : FlutterActivity() {
                         val id = pendingAutoAnswerCallId
                         pendingAutoAnswerCallId = null
                         result.success(id)
+                    }
+
+                    "consumePendingNavigationEvent" -> {
+                        val ev = pendingNavEvent
+                        pendingNavEvent = null
+                        result.success(ev)
                     }
 
                     else -> result.notImplemented()
@@ -251,6 +314,55 @@ class MainActivity : FlutterActivity() {
 
                 "stopFullDuplexRelay" -> {
                     stopFullDuplexEngine()
+                    result.success(true)
+                }
+
+                "setAudioRoute" -> {
+                    val route = call.argument<String>("route") ?: "speaker"
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    applyAudioRoute(am, route)
+                    result.success(true)
+                }
+
+                "getAvailableAudioRoutes" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    result.success(queryAvailableAudioRoutes(am))
+                }
+
+                "startVoiceNoteRecording" -> {
+                    if (relayRunning.get()) {
+                        result.error(
+                            "CALL_ACTIVE",
+                            "Cannot record a voice message during an active voice call.",
+                            null
+                        )
+                    } else {
+                        try {
+                            startVoiceNoteRecorder()
+                            result.success(true)
+                        } catch (e: Exception) {
+                            stopVoiceNoteRecorder(cancel = true)
+                            result.error("REC_ERR", e.message, null)
+                        }
+                    }
+                }
+
+                "stopVoiceNoteRecording" -> {
+                    val cancel = call.argument<Boolean>("cancel") ?: false
+                    val payload = stopVoiceNoteRecorder(cancel = cancel)
+                    result.success(payload)
+                }
+
+                "playVoiceNote" -> {
+                    val b64 = call.argument<String>("audioBase64") ?: ""
+                    val speed = (call.argument<Number>("speed")?.toDouble() ?: 1.0).coerceIn(0.75, 2.0)
+                    playVoiceNoteAudio(b64, speed)
+                    result.success(true)
+                }
+
+                "stopVoiceNotePlayback" -> {
+                    stopVoiceNoteAudio()
                     result.success(true)
                 }
 
@@ -592,6 +704,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        currentInstance = this
         isInForeground = true
     }
 
@@ -607,7 +720,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleIncomingCallAnswerIntent(intent: Intent?) {
-        val callId = intent?.getStringExtra(MelowNotificationHelper.EXTRA_AUTO_ANSWER_CALL_ID)
+        if (intent == null) return
+        val callId = intent.getStringExtra(MelowNotificationHelper.EXTRA_AUTO_ANSWER_CALL_ID)
         if (!callId.isNullOrEmpty()) {
             intent.removeExtra(MelowNotificationHelper.EXTRA_AUTO_ANSWER_CALL_ID)
             MelowNotificationHelper.cancelCallNotification(this, callId)
@@ -616,10 +730,275 @@ class MainActivity : FlutterActivity() {
                 notifChannel?.invokeMethod("onAnswerCallFromNotification", callId)
             }
         }
+
+        val navAction = intent.getStringExtra(MelowNotificationHelper.EXTRA_NAV_ACTION)
+        if (!navAction.isNullOrEmpty()) {
+            val ev = mapOf(
+                "action" to navAction,
+                "callId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALL_ID),
+                "chatId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CHAT_ID),
+                "friendUid" to intent.getStringExtra(MelowNotificationHelper.EXTRA_FRIEND_UID),
+                "friendName" to intent.getStringExtra(MelowNotificationHelper.EXTRA_FRIEND_NAME),
+                "groupId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_GROUP_ID)
+            )
+            intent.removeExtra(MelowNotificationHelper.EXTRA_NAV_ACTION)
+            pendingNavEvent = ev
+            mainHandler.post {
+                notifChannel?.invokeMethod("onNotificationNavigation", ev)
+            }
+        }
+    }
+
+    private fun queryAvailableAudioRoutes(am: AudioManager): List<String> {
+        val routes = mutableListOf("speaker", "earpiece")
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val hasBt = am.availableCommunicationDevices.any {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+                if (hasBt) routes.add("bluetooth")
+            } else {
+                @Suppress("DEPRECATION")
+                if (am.isBluetoothScoAvailableOffCall) {
+                    routes.add("bluetooth")
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return routes
+    }
+
+    private fun applyAudioRoute(am: AudioManager, route: String) {
+        when (route) {
+            "bluetooth" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        val btDev = am.availableCommunicationDevices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        }
+                        if (btDev != null) {
+                            am.setCommunicationDevice(btDev)
+                            return
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                @Suppress("DEPRECATION")
+                try {
+                    am.isSpeakerphoneOn = false
+                    am.startBluetoothSco()
+                    am.isBluetoothScoOn = true
+                } catch (_: Exception) {
+                }
+            }
+            "earpiece" -> {
+                applySpeakerRouting(am, false)
+            }
+            else -> {
+                applySpeakerRouting(am, true)
+            }
+        }
+    }
+
+    private fun startVoiceNoteRecorder() {
+        stopVoiceNoteRecorder(cancel = true)
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException("Microphone permission is required to record voice messages.")
+        }
+
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(FRAME_SAMPLES * 8)
+
+        val rec = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuf * 2
+        )
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            throw IllegalStateException("Could not initialize microphone for voice message.")
+        }
+
+        val out = ByteArrayOutputStream(SAMPLE_RATE * 15)
+        out.write(MAGIC_MULAW)
+        voiceNoteBuffer = out
+        voiceNoteRecord = rec
+        voiceNoteStartMs = System.currentTimeMillis()
+        voiceNoteRecording.set(true)
+        rec.startRecording()
+
+        voiceNoteThread = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            val pcm = ShortArray(FRAME_SAMPLES)
+            var tick = 0
+            while (voiceNoteRecording.get()) {
+                val read = try {
+                    rec.read(pcm, 0, FRAME_SAMPLES)
+                } catch (_: Exception) {
+                    -1
+                }
+                if (read <= 0) continue
+
+                var sumSq = 0.0
+                for (i in 0 until read) {
+                    val s = pcm[i]
+                    sumSq += s.toDouble() * s.toDouble()
+                    out.write(linearToMuLaw(s).toInt() and 0xFF)
+                }
+                tick++
+                if (tick % 4 == 0) {
+                    val rms = (sqrt(sumSq / read) / 8000.0).coerceIn(0.05, 1.0)
+                    val elapsedMs = System.currentTimeMillis() - voiceNoteStartMs
+                    mainHandler.post {
+                        if (voiceNoteRecording.get()) {
+                            methodChannel?.invokeMethod(
+                                "onVoiceNoteWaveform",
+                                mapOf("amplitude" to rms, "elapsedMs" to elapsedMs)
+                            )
+                        }
+                    }
+                    // Auto-stop at 40 seconds so base64 stays well within Firestore 320 KB message limit
+                    if (elapsedMs >= 40_000L) {
+                        break
+                    }
+                }
+            }
+        }, "MelowVoiceNoteRecorder").apply { start() }
+    }
+
+    private fun stopVoiceNoteRecorder(cancel: Boolean): Map<String, Any>? {
+        val wasRecording = voiceNoteRecording.getAndSet(false)
+        try {
+            voiceNoteThread?.join(250)
+        } catch (_: Exception) {
+        }
+        voiceNoteThread = null
+
+        try {
+            voiceNoteRecord?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            voiceNoteRecord?.release()
+        } catch (_: Exception) {
+        }
+        voiceNoteRecord = null
+
+        val out = voiceNoteBuffer
+        voiceNoteBuffer = null
+        if (!wasRecording || cancel || out == null) return null
+
+        val bytes = out.toByteArray()
+        if (bytes.size <= 160) return null
+        val durationMs = ((bytes.size - 4) * 1000L / SAMPLE_RATE).coerceAtLeast(500L)
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return mapOf(
+            "audioBase64" to b64,
+            "durationMs" to durationMs
+        )
+    }
+
+    private fun playVoiceNoteAudio(b64: String, speed: Double) {
+        stopVoiceNoteAudio()
+        if (b64.isEmpty()) return
+        voiceNotePlaying.set(true)
+        Thread({
+            try {
+                val raw = Base64.decode(b64, Base64.DEFAULT)
+                if (raw.size <= 4) return@Thread
+                val hasHeader = raw[0] == MAGIC_MULAW[0] &&
+                    raw[1] == MAGIC_MULAW[1] &&
+                    raw[2] == MAGIC_MULAW[2] &&
+                    raw[3] == MAGIC_MULAW[3]
+                val offset = if (hasHeader) 4 else 0
+                val sampleCount = raw.size - offset
+                val pcm = ShortArray(sampleCount)
+                for (i in 0 until sampleCount) {
+                    pcm[i] = muLawToLinear(raw[i + offset])
+                }
+
+                val effectiveRate = (SAMPLE_RATE * speed).toInt().coerceIn(6000, 16000)
+                val minBuf = AudioTrack.getMinBufferSize(
+                    effectiveRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(FRAME_SAMPLES * 4)
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(effectiveRate)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                voiceNoteTrack = track
+                track.play()
+
+                var pos = 0
+                val chunk = 320
+                while (voiceNotePlaying.get() && pos < pcm.size) {
+                    val toWrite = (pcm.size - pos).coerceAtMost(chunk)
+                    track.write(pcm, pos, toWrite)
+                    pos += toWrite
+                    val prog = pos.toDouble() / pcm.size.toDouble()
+                    mainHandler.post {
+                        methodChannel?.invokeMethod("onVoiceNoteProgress", prog)
+                    }
+                }
+                mainHandler.post {
+                    methodChannel?.invokeMethod("onVoiceNoteCompleted", true)
+                }
+            } catch (_: Exception) {
+            } finally {
+                stopVoiceNoteAudio()
+            }
+        }, "MelowVoiceNotePlayer").start()
+    }
+
+    private fun stopVoiceNoteAudio() {
+        voiceNotePlaying.set(false)
+        try {
+            voiceNoteTrack?.pause()
+            voiceNoteTrack?.flush()
+            voiceNoteTrack?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            voiceNoteTrack?.release()
+        } catch (_: Exception) {
+        }
+        voiceNoteTrack = null
     }
 
     override fun onDestroy() {
+        if (currentInstance === this) {
+            currentInstance = null
+        }
         isInForeground = false
+        stopVoiceNoteRecorder(cancel = true)
+        stopVoiceNoteAudio()
         stopFullDuplexEngine()
         super.onDestroy()
     }

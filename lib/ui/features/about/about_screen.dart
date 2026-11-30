@@ -27,7 +27,7 @@ class AboutScreen extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Version 3.9.4 (Build 22)',
+            'Version 4.0.0 (Build 23)',
             textAlign: TextAlign.center,
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
@@ -39,13 +39,22 @@ class AboutScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'What’s New in Version 3.9.4',
+                    'What’s New in Version 4.0',
                     style: Theme.of(context)
                         .textTheme
                         .titleMedium
                         ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 10),
+                  const _Bullet(
+                    text: 'Centralized Voice Calling System with global Minimized Call Bar across all screens & games, Ongoing Call Notification with Mute/End actions, Heartbeat crash/disconnect auto-termination, and Call History',
+                  ),
+                  const _Bullet(
+                    text: 'Advanced Messaging System with Delivery & Read Receipts (Single/Double/Blue ticks), Voice Messages with waveform & playback speed (1x/1.5x/2x), Reply, Edit, Reactions, Pin, Forward, Search, Typing Indicator, and Direct Reply from notifications',
+                  ),
+                  const _Bullet(
+                    text: 'Live User Presence (Online, In a game, In a voice call, Last seen) and dedicated Communication Settings',
+                  ),
                   const _Bullet(
                     text: 'WhatsApp-style background call & message notifications: incoming calls and messages ring and pop up even when your phone is locked or you are using another app, with direct Answer & Decline actions',
                   ),

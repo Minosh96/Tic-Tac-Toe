@@ -183,7 +183,8 @@ class MelowRealtimeAlertService : Service() {
                             callId = callId,
                             callerName = callerName,
                             isGroupCall = isGroup,
-                            groupName = groupName
+                            groupName = groupName,
+                            groupId = groupId
                         )
                     }
                 }
@@ -251,7 +252,10 @@ class MelowRealtimeAlertService : Service() {
                         notifId = MelowNotificationHelper.messageNotificationId(doc.id),
                         title = title,
                         body = lastMessage,
-                        count = unreadForMe
+                        count = unreadForMe,
+                        chatId = doc.id,
+                        friendUid = otherUid,
+                        friendName = senderName
                     )
                 }
             }
@@ -289,7 +293,9 @@ class MelowRealtimeAlertService : Service() {
                         notifId = MelowNotificationHelper.messageNotificationId("grp_${doc.id}"),
                         title = "👥 $groupName • $senderName",
                         body = lastMessage,
-                        count = 1
+                        count = 1,
+                        groupId = doc.id,
+                        friendName = groupName
                     )
                 }
             }
@@ -315,10 +321,11 @@ class MelowRealtimeAlertService : Service() {
                         val senderName = doc.getString("senderName") ?: "A player"
                         MelowNotificationHelper.showMessageNotification(
                             context = this@MelowRealtimeAlertService,
-                            notifId = MelowNotificationHelper.messageNotificationId("req_${doc.id}"),
+                            notifId = MelowNotificationHelper.inviteNotificationId("req_${doc.id}"),
                             title = "👋 New Friend Request",
                             body = "$senderName sent you a friend request!",
-                            count = 1
+                            count = 1,
+                            isInvite = true
                         )
                     }
                 }
@@ -346,10 +353,11 @@ class MelowRealtimeAlertService : Service() {
                         val size = (doc.getLong("boardSize") ?: 3L).toInt()
                         MelowNotificationHelper.showMessageNotification(
                             context = this@MelowRealtimeAlertService,
-                            notifId = MelowNotificationHelper.messageNotificationId("chal_${doc.id}"),
+                            notifId = MelowNotificationHelper.inviteNotificationId("chal_${doc.id}"),
                             title = "⚔️ Match Challenge",
                             body = "$senderName challenged you to a ${size}×${size} match!",
-                            count = 1
+                            count = 1,
+                            isInvite = true
                         )
                     }
                 }

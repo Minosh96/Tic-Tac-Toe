@@ -45,6 +45,10 @@ class UserProfile {
     this.hideNameGlobally = false,
     this.allowGlobalFriendRequests = true,
     this.registeredUsername,
+    this.presenceStatus = 'online',
+    this.lastSeenAt,
+    this.showOnlineStatus = true,
+    this.showLastSeen = true,
     this.createdAt,
     this.updatedAt,
   });
@@ -62,8 +66,41 @@ class UserProfile {
   final bool hideNameGlobally;
   final bool allowGlobalFriendRequests;
   final String? registeredUsername;
+  final String presenceStatus; // 'online' | 'in_game' | 'in_call' | 'busy' | 'offline'
+  final DateTime? lastSeenAt;
+  final bool showOnlineStatus;
+  final bool showLastSeen;
   final DateTime? createdAt;
   final DateTime? updatedAt;
+
+  /// Human-readable presence / last seen label respecting user's privacy settings.
+  String get formattedPresenceLabel {
+    if (isPrivate) return 'Offline';
+    final effectiveLastSeen = lastSeenAt ?? updatedAt;
+    final isRecent = effectiveLastSeen != null &&
+        DateTime.now().difference(effectiveLastSeen).inMinutes < 5;
+
+    if (showOnlineStatus && isRecent && presenceStatus != 'offline') {
+      switch (presenceStatus) {
+        case 'in_game':
+          return '🎮 In a game';
+        case 'in_call':
+          return '📞 In a voice call';
+        case 'busy':
+          return '⛔ Busy';
+        default:
+          return '🟢 Online';
+      }
+    }
+    if (showLastSeen && effectiveLastSeen != null) {
+      final diff = DateTime.now().difference(effectiveLastSeen);
+      if (diff.inMinutes < 1) return 'Last seen just now';
+      if (diff.inMinutes < 60) return 'Last seen ${diff.inMinutes}m ago';
+      if (diff.inHours < 24) return 'Last seen ${diff.inHours}h ago';
+      return 'Last seen ${effectiveLastSeen.day}/${effectiveLastSeen.month}';
+    }
+    return 'Offline';
+  }
 
   bool get isRegisteredAccount =>
       registeredUsername != null && registeredUsername!.trim().isNotEmpty;
@@ -132,6 +169,12 @@ class UserProfile {
       hideNameGlobally: data['hideNameGlobally'] == true,
       allowGlobalFriendRequests: data['allowGlobalFriendRequests'] != false,
       registeredUsername: data['registeredUsername'] as String?,
+      presenceStatus: data['presenceStatus'] as String? ?? 'online',
+      lastSeenAt: data['lastSeenAt'] is Timestamp
+          ? (data['lastSeenAt'] as Timestamp).toDate()
+          : null,
+      showOnlineStatus: data['showOnlineStatus'] != false,
+      showLastSeen: data['showLastSeen'] != false,
       createdAt: data['createdAt'] is Timestamp
           ? (data['createdAt'] as Timestamp).toDate()
           : null,

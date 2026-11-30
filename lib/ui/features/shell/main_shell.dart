@@ -7,10 +7,13 @@ import '../../../core/services/app_services.dart';
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/sound_service.dart';
 import '../../../domain/models/social_models.dart';
+import '../../../main.dart';
 import '../../core/app_theme.dart';
 import '../../core/widgets/live_user_avatar.dart';
+import '../chat/friend_chat_screen.dart';
 import '../chat/voice_call_screen.dart';
 import '../friends/friends_page.dart';
+import '../groups/group_detail_screen.dart';
 import '../groups/group_voice_call_screen.dart';
 import '../home/home_page.dart';
 import '../leaderboard/leaderboard_page.dart';
@@ -46,6 +49,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   final Set<String> _activeRingingCallIds = <String>{};
   final Set<String> _notifiedRequestIds = <String>{};
   final Set<String> _notifiedChallengeIds = <String>{};
+  final Set<String> _handledCallAnswerIds = <String>{};
+
+  // Compact In-App Message Banner state (Part B.15)
+  String? _inAppBannerSender;
+  String? _inAppBannerText;
+  String? _inAppBannerFriendUid;
+  Timer? _inAppBannerTimer;
 
   @override
   void initState() {
@@ -84,13 +94,29 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     await PushNotificationService.startBackgroundKeepAlive(uid: uid);
     if (!mounted) return;
 
+    // Update user presence to Online
+    widget.services.profile.updatePresenceStatus(
+      widget.services.callController.hasActiveSession ? 'in_call' : 'online',
+      showOnlineStatus: widget.services.preferences.showOnlineStatus,
+      showLastSeen: widget.services.preferences.showLastSeen,
+    );
+
     PushNotificationService.setOnAnswerCallFromNotification((callId) {
-      _openCallByIdFromNotification(callId);
+      _openCallByIdFromNotification(callId, autoAnswer: true);
     });
+    PushNotificationService.setOnNotificationNavigation((navEvent) {
+      _handleNotificationDeepLink(navEvent);
+    });
+
     final pendingCallId =
         await PushNotificationService.consumePendingAutoAnswerCallId();
     if (pendingCallId != null && pendingCallId.isNotEmpty) {
-      _openCallByIdFromNotification(pendingCallId);
+      _openCallByIdFromNotification(pendingCallId, autoAnswer: true);
+    }
+    final pendingNav =
+        await PushNotificationService.consumePendingNavigationEvent();
+    if (pendingNav != null) {
+      _handleNotificationDeepLink(pendingNav);
     }
 
     _chatNotifSub = widget.services.chat.watchUserChats(uid).listen((chats) {
@@ -98,6 +124,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         _chatsSeeded = true;
         for (final c in chats) {
           _lastNotifiedMsgAt[c.chatId] = c.lastMessageAt;
+          if (c.isUnreadFor(uid)) {
+            // Acknowledge delivery of unread messages received while offline
+            widget.services.chat.acknowledgeChatDelivered(c.chatId);
+          }
         }
         return;
       }
@@ -105,11 +135,18 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       for (final c in chats) {
         final prevAt = _lastNotifiedMsgAt[c.chatId];
         final nextAt = c.lastMessageAt;
-        final isNewer = nextAt != null && (prevAt == null || nextAt.isAfter(prevAt));
+        final isNewer =
+            nextAt != null && (prevAt == null || nextAt.isAfter(prevAt));
         if (!isNewer) continue;
         _lastNotifiedMsgAt[c.chatId] = nextAt;
 
         if (c.lastSenderUid == uid || !c.isUnreadFor(uid)) continue;
+
+        // Immediately acknowledge Delivery to recipient's device (Double Grey Ticks!)
+        widget.services.chat.acknowledgeChatDelivered(c.chatId);
+
+        if (c.isMutedFor(uid)) continue;
+
         final otherUid = c.otherParticipantUid(uid);
         final viewingThisChat = _appInForeground &&
             PushNotificationService.activeChatFriendUid == otherUid;
@@ -117,12 +154,29 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
         final sender =
             c.lastSenderName.isNotEmpty ? c.lastSenderName : 'New Message';
+        final hidePreview =
+            !widget.services.preferences.messagePreviewEnabled;
+
+        // Post native heads-up notification with Direct Reply & Mark as Read
         PushNotificationService.showMessageNotification(
           chatId: c.chatId,
           senderName: sender,
           messagePreview: c.lastMessage,
           unreadCount: c.unreadCountFor(uid),
+          friendUid: otherUid,
+          hidePreview: hidePreview,
         );
+
+        // Show compact in-app notification banner if in foreground and allowed
+        if (mounted &&
+            _appInForeground &&
+            widget.services.preferences.inGameMessageBanners) {
+          _showInAppMessageBanner(
+            senderName: sender,
+            preview: hidePreview ? 'Sent you a message' : c.lastMessage,
+            friendUid: otherUid,
+          );
+        }
       }
     });
 
@@ -228,48 +282,172 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _openCallByIdFromNotification(String callId) async {
+  void _showInAppMessageBanner({
+    required String senderName,
+    required String preview,
+    required String friendUid,
+  }) {
+    _inAppBannerTimer?.cancel();
+    setState(() {
+      _inAppBannerSender = senderName;
+      _inAppBannerText = preview;
+      _inAppBannerFriendUid = friendUid;
+    });
+    _inAppBannerTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) {
+        setState(() => _inAppBannerSender = null);
+      }
+    });
+  }
+
+  Future<void> _handleNotificationDeepLink(
+    Map<String, dynamic> navEvent,
+  ) async {
+    final action = navEvent['action'] as String? ?? '';
+    final callId = navEvent['callId'] as String?;
+    final friendUid = navEvent['friendUid'] as String?;
+    final friendName = navEvent['friendName'] as String? ?? 'Friend';
+    final groupId = navEvent['groupId'] as String?;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final nav = melowRootNavigatorKey.currentState ?? Navigator.of(context);
+      switch (action) {
+        case 'answer_call':
+          if (callId != null && callId.isNotEmpty) {
+            await _openCallByIdFromNotification(callId, autoAnswer: true);
+          }
+          break;
+        case 'view_call':
+          if (widget.services.callController.hasActiveSession) {
+            widget.services.callController.expandCall();
+            if (widget.services.callController.isGroupCall &&
+                widget.services.callController.groupId != null) {
+              nav.push(
+                MaterialPageRoute(
+                  builder: (_) => GroupVoiceCallScreen(
+                    services: widget.services,
+                    groupId: widget.services.callController.groupId!,
+                    myName: widget.services.callController.myName,
+                    myAvatar: widget.services.callController.myAvatar,
+                  ),
+                ),
+              );
+            } else {
+              nav.push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      VoiceCallScreen.active(services: widget.services),
+                ),
+              );
+            }
+          } else if (callId != null && callId.isNotEmpty) {
+            await _openCallByIdFromNotification(callId, autoAnswer: false);
+          }
+          break;
+        case 'open_group':
+          if (groupId != null && groupId.isNotEmpty) {
+            nav.push(
+              MaterialPageRoute(
+                builder: (_) => GroupDetailScreen(
+                  services: widget.services,
+                  groupId: groupId,
+                ),
+              ),
+            );
+          }
+          break;
+        case 'open_chat':
+          if (friendUid != null && friendUid.isNotEmpty) {
+            nav.push(
+              MaterialPageRoute(
+                builder: (_) => FriendChatScreen(
+                  services: widget.services,
+                  friendUid: friendUid,
+                  friendName: friendName,
+                  friendAvatar: 'fox',
+                ),
+              ),
+            );
+          } else {
+            _goToTab(1);
+          }
+          break;
+        case 'open_invites':
+          _goToTab(1);
+          break;
+      }
+    });
+  }
+
+  Future<void> _openCallByIdFromNotification(
+    String callId, {
+    bool autoAnswer = true,
+  }) async {
+    if (callId.isEmpty) return;
+    if (widget.services.callController.isCallIdTerminal(callId)) return;
+    if (autoAnswer && !_handledCallAnswerIds.add(callId)) return;
+
     try {
       await PushNotificationService.cancelCallNotification(callId);
       final session = await widget.services.voiceCall.watchCall(callId).first;
       if (!mounted || session == null) return;
-      if (!session.isRinging && !session.isActive) return;
-
-      if (session.isGroupCall && session.groupId != null) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => GroupVoiceCallScreen(
-              services: widget.services,
-              groupId: session.groupId!,
-              myName: session.calleeName,
-              myAvatar: 'astro',
-              incomingAlertCallId: session.callId,
-            ),
-          ),
-        );
-      } else if (session.isRinging) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => VoiceCallScreen.incoming(
-              services: widget.services,
-              session: session,
-            ),
-          ),
-        );
+      if (session.isTerminal || (!session.isRinging && !session.isActive)) {
+        return;
       }
-    } catch (_) {}
+
+      if (!autoAnswer) {
+        // User tapped the notification body -> ensure MainShell shows the incoming call banner
+        return;
+      }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final nav =
+            melowRootNavigatorKey.currentState ?? Navigator.of(context);
+        if (session.isGroupCall && session.groupId != null) {
+          nav.push(
+            MaterialPageRoute(
+              builder: (_) => GroupVoiceCallScreen(
+                services: widget.services,
+                groupId: session.groupId!,
+                myName: session.calleeName,
+                myAvatar: 'astro',
+                incomingAlertCallId: session.callId,
+              ),
+            ),
+          );
+        } else if (session.isRinging) {
+          nav.push(
+            MaterialPageRoute(
+              builder: (_) => VoiceCallScreen.incoming(
+                services: widget.services,
+                session: session,
+              ),
+            ),
+          );
+        }
+      });
+    } catch (_) {
+      _handledCallAnswerIds.remove(callId);
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appInForeground = state == AppLifecycleState.resumed;
+    if (_appInForeground) {
+      widget.services.profile.updatePresenceStatus(
+        widget.services.callController.hasActiveSession ? 'in_call' : 'online',
+      );
+    }
   }
 
   @override
   void dispose() {
+    _inAppBannerTimer?.cancel();
     PushNotificationService.setOnAnswerCallFromNotification(null);
+    PushNotificationService.setOnNotificationNavigation(null);
     WidgetsBinding.instance.removeObserver(this);
     _authSub?.cancel();
     _chatNotifSub?.cancel();
@@ -309,6 +487,96 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       body: Stack(
         children: [
           IndexedStack(index: _index, children: pages),
+          // Compact In-App Message Notification Banner (Part B.15)
+          if (_inAppBannerSender != null && _inAppBannerFriendUid != null)
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: Material(
+                  elevation: 8,
+                  borderRadius: BorderRadius.circular(16),
+                  color: AppTheme.darkSurface,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () {
+                      final fUid = _inAppBannerFriendUid!;
+                      final fName = _inAppBannerSender!;
+                      setState(() => _inAppBannerSender = null);
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => FriendChatScreen(
+                            services: widget.services,
+                            friendUid: fUid,
+                            friendName: fName,
+                            friendAvatar: 'fox',
+                          ),
+                        ),
+                      );
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: AppTheme.purpleAccent.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.chat_bubble_rounded,
+                            color: AppTheme.cyanAccent,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _inAppBannerSender!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                Text(
+                                  _inAppBannerText ?? '',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white54,
+                              size: 18,
+                            ),
+                            onPressed: () =>
+                                setState(() => _inAppBannerSender = null),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           // Global incoming voice call banner visible across all tabs
           StreamBuilder<List<VoiceCallSession>>(
             stream: widget.services.voiceCall.watchIncomingCalls(uid),

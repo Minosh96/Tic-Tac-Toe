@@ -57,6 +57,10 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.melowlabs.melow_tic_tac_toe.ACTION_DECLINE_CALL" />
+                <action android:name="com.melowlabs.melow_tic_tac_toe.ACTION_END_ACTIVE_CALL" />
+                <action android:name="com.melowlabs.melow_tic_tac_toe.ACTION_TOGGLE_MUTE_CALL" />
+                <action android:name="com.melowlabs.melow_tic_tac_toe.ACTION_DIRECT_REPLY" />
+                <action android:name="com.melowlabs.melow_tic_tac_toe.ACTION_MARK_CHAT_READ" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>

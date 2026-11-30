@@ -192,6 +192,10 @@ class DirectChatSummary {
     required this.unreadBy,
     this.unreadCounts = const <String, int>{},
     this.clearedAtBy = const <String, DateTime>{},
+    this.typingBy = const <String, DateTime>{},
+    this.pinnedBy = const <String>[],
+    this.mutedBy = const <String>[],
+    this.archivedBy = const <String>[],
     this.lastMessageAt,
   });
 
@@ -203,6 +207,10 @@ class DirectChatSummary {
   final List<String> unreadBy;
   final Map<String, int> unreadCounts;
   final Map<String, DateTime> clearedAtBy;
+  final Map<String, DateTime> typingBy;
+  final List<String> pinnedBy;
+  final List<String> mutedBy;
+  final List<String> archivedBy;
   final DateTime? lastMessageAt;
 
   int unreadCountFor(String uid) {
@@ -212,6 +220,17 @@ class DirectChatSummary {
   }
 
   bool isUnreadFor(String uid) => unreadCountFor(uid) > 0;
+  bool isPinnedFor(String uid) => pinnedBy.contains(uid);
+  bool isMutedFor(String uid) => mutedBy.contains(uid);
+  bool isArchivedFor(String uid) => archivedBy.contains(uid);
+
+  bool isOtherTyping(String myUid) {
+    final other = otherParticipantUid(myUid);
+    if (other.isEmpty) return false;
+    final ts = typingBy[other];
+    if (ts == null) return false;
+    return DateTime.now().difference(ts).inSeconds < 6;
+  }
 
   DateTime? clearedAtFor(String uid) => clearedAtBy[uid];
 
@@ -230,9 +249,9 @@ class DirectChatSummary {
       participants.firstWhere((p) => p != myUid, orElse: () => '');
 
   factory DirectChatSummary.fromFirestore(
-    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+    DocumentSnapshot<Map<String, dynamic>> doc,
   ) {
-    final data = doc.data();
+    final data = doc.data() ?? const <String, dynamic>{};
     final rawCounts = data['unreadCounts'];
     final counts = <String, int>{};
     if (rawCounts is Map) {
@@ -240,16 +259,18 @@ class DirectChatSummary {
         counts[entry.key.toString()] = (entry.value as num?)?.toInt() ?? 0;
       }
     }
-    final rawCleared = data['clearedAtBy'];
-    final clearedMap = <String, DateTime>{};
-    if (rawCleared is Map) {
-      for (final entry in rawCleared.entries) {
-        if (entry.value is Timestamp) {
-          clearedMap[entry.key.toString()] =
-              (entry.value as Timestamp).toDate();
+    Map<String, DateTime> parseDateMap(dynamic raw) {
+      final m = <String, DateTime>{};
+      if (raw is Map) {
+        for (final entry in raw.entries) {
+          if (entry.value is Timestamp) {
+            m[entry.key.toString()] = (entry.value as Timestamp).toDate();
+          }
         }
       }
+      return m;
     }
+
     return DirectChatSummary(
       chatId: doc.id,
       participants: (data['participants'] as List? ?? const [])
@@ -262,7 +283,17 @@ class DirectChatSummary {
           .map((e) => e.toString())
           .toList(growable: false),
       unreadCounts: counts,
-      clearedAtBy: clearedMap,
+      clearedAtBy: parseDateMap(data['clearedAtBy']),
+      typingBy: parseDateMap(data['typingBy']),
+      pinnedBy: (data['pinnedBy'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      mutedBy: (data['mutedBy'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      archivedBy: (data['archivedBy'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
       lastMessageAt: data['lastMessageAt'] is Timestamp
           ? (data['lastMessageAt'] as Timestamp).toDate()
           : null,
@@ -277,8 +308,20 @@ class DirectChatMessage {
     required this.senderName,
     required this.text,
     this.imageBase64,
+    this.audioBase64,
+    this.audioDurationMs = 0,
     this.msgType = 'text',
     this.deletedFor = const <String>[],
+    this.deliveredTo = const <String>[],
+    this.readBy = const <String>[],
+    this.replyToId,
+    this.replyToSender,
+    this.replyToText,
+    this.reactions = const <String, String>{},
+    this.editedAt,
+    this.isForwarded = false,
+    this.isPinned = false,
+    this.hasPendingWrites = false,
     this.createdAt,
   });
 
@@ -287,28 +330,73 @@ class DirectChatMessage {
   final String senderName;
   final String text;
   final String? imageBase64;
-  final String msgType; // 'text' | 'image' | 'call'
+  final String? audioBase64;
+  final int audioDurationMs;
+  final String msgType; // 'text' | 'image' | 'voice' | 'call'
   final List<String> deletedFor;
+  final List<String> deliveredTo;
+  final List<String> readBy;
+  final String? replyToId;
+  final String? replyToSender;
+  final String? replyToText;
+  final Map<String, String> reactions; // uid -> emoji
+  final DateTime? editedAt;
+  final bool isForwarded;
+  final bool isPinned;
+  final bool hasPendingWrites;
   final DateTime? createdAt;
 
   bool get hasImage => imageBase64 != null && imageBase64!.isNotEmpty;
+  bool get hasVoiceNote =>
+      msgType == 'voice' || (audioBase64 != null && audioBase64!.isNotEmpty);
   bool get isCallLog => msgType == 'call' || text.startsWith('📞');
+  bool get isEdited => editedAt != null;
+  bool get hasReply =>
+      replyToText != null && replyToText!.trim().isNotEmpty;
   bool isDeletedFor(String uid) => deletedFor.contains(uid);
+  bool isDeliveredToPeer(String peerUid) => deliveredTo.contains(peerUid);
+  bool isReadByPeer(String peerUid) => readBy.contains(peerUid);
 
   factory DirectChatMessage.fromFirestore(
     QueryDocumentSnapshot<Map<String, dynamic>> doc,
   ) {
     final data = doc.data();
+    final rawReact = data['reactions'];
+    final reactMap = <String, String>{};
+    if (rawReact is Map) {
+      for (final e in rawReact.entries) {
+        final v = e.value?.toString() ?? '';
+        if (v.isNotEmpty) reactMap[e.key.toString()] = v;
+      }
+    }
     return DirectChatMessage(
       id: doc.id,
       senderUid: data['senderUid'] as String? ?? '',
       senderName: data['senderName'] as String? ?? 'Player',
       text: data['text'] as String? ?? '',
       imageBase64: data['imageBase64'] as String?,
+      audioBase64: data['audioBase64'] as String?,
+      audioDurationMs: (data['audioDurationMs'] as num?)?.toInt() ?? 0,
       msgType: data['msgType'] as String? ?? 'text',
       deletedFor: (data['deletedFor'] as List? ?? const [])
           .map((e) => e.toString())
           .toList(growable: false),
+      deliveredTo: (data['deliveredTo'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      readBy: (data['readBy'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      replyToId: data['replyToId'] as String?,
+      replyToSender: data['replyToSender'] as String?,
+      replyToText: data['replyToText'] as String?,
+      reactions: reactMap,
+      editedAt: data['editedAt'] is Timestamp
+          ? (data['editedAt'] as Timestamp).toDate()
+          : null,
+      isForwarded: data['isForwarded'] == true,
+      isPinned: data['isPinned'] == true,
+      hasPendingWrites: doc.metadata.hasPendingWrites,
       createdAt: data['createdAt'] is Timestamp
           ? (data['createdAt'] as Timestamp).toDate()
           : null,
@@ -324,13 +412,18 @@ class VoiceCallSession {
     required this.callerName,
     required this.callerAvatar,
     required this.calleeName,
+    this.calleeAvatar = 'fox',
     required this.status,
     this.roomId,
     this.groupId,
     this.groupName,
     this.offer,
     this.answer,
+    this.durationSeconds = 0,
+    this.callerHeartbeatAt,
+    this.calleeHeartbeatAt,
     this.createdAt,
+    this.updatedAt,
   });
 
   final String callId;
@@ -339,17 +432,42 @@ class VoiceCallSession {
   final String callerName;
   final String callerAvatar;
   final String calleeName;
-  final String status; // ringing | active | ended | declined | missed
+  final String calleeAvatar;
+  final String status; // initiated | ringing | accepted | connecting | active | reconnecting | ended | declined | cancelled | missed | failed
   final String? roomId;
   final String? groupId;
   final String? groupName;
   final Map<String, dynamic>? offer;
   final Map<String, dynamic>? answer;
+  final int durationSeconds;
+  final DateTime? callerHeartbeatAt;
+  final DateTime? calleeHeartbeatAt;
   final DateTime? createdAt;
+  final DateTime? updatedAt;
 
-  bool get isRinging => status == 'ringing';
-  bool get isActive => status == 'active';
+  bool get isRinging => status == 'ringing' || status == 'initiated';
+  bool get isActive =>
+      status == 'active' ||
+      status == 'accepted' ||
+      status == 'connecting' ||
+      status == 'reconnecting';
+  bool get isTerminal =>
+      status == 'ended' ||
+      status == 'declined' ||
+      status == 'cancelled' ||
+      status == 'missed' ||
+      status == 'failed';
   bool get isGroupCall => groupId != null && groupId!.trim().isNotEmpty;
+
+  String peerUidFor(String myUid) =>
+      callerUid == myUid ? calleeUid : callerUid;
+  String peerNameFor(String myUid) =>
+      callerUid == myUid ? calleeName : callerName;
+  String peerAvatarFor(String myUid) =>
+      callerUid == myUid ? calleeAvatar : callerAvatar;
+
+  DateTime? peerHeartbeatFor(String myUid) =>
+      callerUid == myUid ? calleeHeartbeatAt : callerHeartbeatAt;
 
   factory VoiceCallSession.fromFirestore(
     DocumentSnapshot<Map<String, dynamic>> doc,
@@ -362,6 +480,7 @@ class VoiceCallSession {
       callerName: data['callerName'] as String? ?? 'Player',
       callerAvatar: data['callerAvatar'] as String? ?? 'astro',
       calleeName: data['calleeName'] as String? ?? 'Friend',
+      calleeAvatar: data['calleeAvatar'] as String? ?? 'fox',
       status: data['status'] as String? ?? 'ended',
       roomId: data['roomId'] as String?,
       groupId: data['groupId'] as String?,
@@ -372,8 +491,18 @@ class VoiceCallSession {
       answer: data['answer'] is Map<String, dynamic>
           ? data['answer'] as Map<String, dynamic>
           : null,
+      durationSeconds: (data['durationSeconds'] as num?)?.toInt() ?? 0,
+      callerHeartbeatAt: data['callerHeartbeatAt'] is Timestamp
+          ? (data['callerHeartbeatAt'] as Timestamp).toDate()
+          : null,
+      calleeHeartbeatAt: data['calleeHeartbeatAt'] is Timestamp
+          ? (data['calleeHeartbeatAt'] as Timestamp).toDate()
+          : null,
       createdAt: data['createdAt'] is Timestamp
           ? (data['createdAt'] as Timestamp).toDate()
+          : null,
+      updatedAt: data['updatedAt'] is Timestamp
+          ? (data['updatedAt'] as Timestamp).toDate()
           : null,
     );
   }

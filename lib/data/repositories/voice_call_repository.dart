@@ -97,6 +97,190 @@ class VoiceCallRepository {
     });
   }
 
+  /// Watches the user's call history (both incoming and outgoing calls), sorted newest first.
+  Stream<List<VoiceCallSession>> watchCallHistory(String uid) {
+    final outgoingStream = _db
+        .collection('calls')
+        .where('callerUid', isEqualTo: uid)
+        .limit(60)
+        .snapshots();
+    final incomingStream = _db
+        .collection('calls')
+        .where('calleeUid', isEqualTo: uid)
+        .limit(60)
+        .snapshots();
+
+    late StreamController<List<VoiceCallSession>> controller;
+    List<VoiceCallSession> outList = const [];
+    List<VoiceCallSession> inList = const [];
+    StreamSubscription<dynamic>? sub1;
+    StreamSubscription<dynamic>? sub2;
+    final deletedIds = _locallyDeletedCallIds;
+
+    void emit() {
+      final merged = <String, VoiceCallSession>{};
+      for (final c in outList) {
+        if (!deletedIds.contains(c.callId)) merged[c.callId] = c;
+      }
+      for (final c in inList) {
+        if (!deletedIds.contains(c.callId)) merged[c.callId] = c;
+      }
+      final sorted = merged.values.toList(growable: true)
+        ..sort(
+          (a, b) => (b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0))
+              .compareTo(
+            a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0),
+          ),
+        );
+      if (!controller.isClosed) {
+        controller.add(sorted);
+      }
+    }
+
+    controller = StreamController<List<VoiceCallSession>>.broadcast(
+      onListen: () {
+        sub1 = outgoingStream.listen((snap) {
+          outList = snap.docs
+              .map(VoiceCallSession.fromFirestore)
+              .toList(growable: false);
+          emit();
+        });
+        sub2 = incomingStream.listen((snap) {
+          inList = snap.docs
+              .map(VoiceCallSession.fromFirestore)
+              .toList(growable: false);
+          emit();
+        });
+      },
+      onCancel: () async {
+        await sub1?.cancel();
+        await sub2?.cancel();
+      },
+    );
+    return controller.stream;
+  }
+
+  final Set<String> _locallyDeletedCallIds = <String>{};
+
+  Future<void> deleteCallHistoryEntry(String callId) async {
+    _locallyDeletedCallIds.add(callId);
+    try {
+      await _db.collection('calls').doc(callId).delete();
+    } catch (_) {}
+  }
+
+  Future<void> clearAllCallHistory(String uid) async {
+    try {
+      final outSnap = await _db
+          .collection('calls')
+          .where('callerUid', isEqualTo: uid)
+          .get();
+      final inSnap = await _db
+          .collection('calls')
+          .where('calleeUid', isEqualTo: uid)
+          .get();
+      for (final doc in [...outSnap.docs, ...inSnap.docs]) {
+        _locallyDeletedCallIds.add(doc.id);
+        try {
+          await doc.reference.delete();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  /// Sends a periodic heartbeat timestamp for an active 1-on-1 call so the remote
+  /// device can detect app crashes or force-stops within 15 seconds.
+  Future<void> sendCallHeartbeat({
+    required String callId,
+    required bool isCaller,
+    int? durationSeconds,
+  }) async {
+    try {
+      await _db.collection('calls').doc(callId).update({
+        if (isCaller)
+          'callerHeartbeatAt': FieldValue.serverTimestamp()
+        else
+          'calleeHeartbeatAt': FieldValue.serverTimestamp(),
+        if (durationSeconds != null && durationSeconds > 0)
+          'durationSeconds': durationSeconds,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+  }
+
+  Future<List<String>> getAvailableAudioRoutes() async {
+    try {
+      final raw = await _audioChannel
+          .invokeMethod<List<dynamic>>('getAvailableAudioRoutes');
+      if (raw != null && raw.isNotEmpty) {
+        return raw.map((e) => e.toString()).toList(growable: false);
+      }
+    } catch (_) {}
+    return const ['speaker', 'earpiece'];
+  }
+
+  Future<void> setAudioRoute(String route) async {
+    try {
+      await _audioChannel.invokeMethod('setAudioRoute', {'route': route});
+    } catch (_) {}
+  }
+
+  /// Voice Note (Voice Message) Recording & Playback API.
+  Future<void> startVoiceNoteRecording({
+    required void Function(double amplitude, int elapsedMs) onWaveform,
+  }) async {
+    await _requestNativeMicPermission();
+    _audioChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onVoiceNoteWaveform' && call.arguments is Map) {
+        final map = call.arguments as Map;
+        final amp = (map['amplitude'] as num?)?.toDouble() ?? 0.1;
+        final ms = (map['elapsedMs'] as num?)?.toInt() ?? 0;
+        onWaveform(amp, ms);
+      }
+    });
+    await _audioChannel.invokeMethod('startVoiceNoteRecording');
+  }
+
+  Future<Map<String, dynamic>?> stopVoiceNoteRecording({
+    bool cancel = false,
+  }) async {
+    try {
+      final res = await _audioChannel.invokeMethod('stopVoiceNoteRecording', {
+        'cancel': cancel,
+      });
+      if (res is Map) {
+        return Map<String, dynamic>.from(res);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> playVoiceNote({
+    required String audioBase64,
+    double speed = 1.0,
+    void Function(double progress)? onProgress,
+    void Function()? onCompleted,
+  }) async {
+    _audioChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onVoiceNoteProgress') {
+        final p = (call.arguments as num?)?.toDouble() ?? 0.0;
+        onProgress?.call(p);
+      } else if (call.method == 'onVoiceNoteCompleted') {
+        onCompleted?.call();
+      }
+    });
+    await _audioChannel.invokeMethod('playVoiceNote', {
+      'audioBase64': audioBase64,
+      'speed': speed,
+    });
+  }
+
+  Future<void> stopVoiceNotePlayback() async {
+    try {
+      await _audioChannel.invokeMethod('stopVoiceNotePlayback');
+    } catch (_) {}
+  }
+
   Stream<VoiceCallSession?> watchCall(String callId) {
     return _db.collection('calls').doc(callId).snapshots().map((snap) {
       if (!snap.exists || snap.data() == null) return null;

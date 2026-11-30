@@ -620,7 +620,9 @@ service cloud.firestore {
           'nickname', 'avatarId', 'photoBase64', 'preferredEmoji', 'friendCode',
           'publicProfileEnabled', 'leaderboardOptIn',
           'profileVisibility', 'hidePhotoGlobally', 'hideNameGlobally',
-          'allowGlobalFriendRequests', 'registeredUsername', 'createdAt', 'updatedAt'
+          'allowGlobalFriendRequests', 'registeredUsername',
+          'presenceStatus', 'lastSeenAt', 'showOnlineStatus', 'showLastSeen',
+          'createdAt', 'updatedAt'
         ]) &&
         d.keys().hasAll([
           'nickname', 'avatarId', 'preferredEmoji',
@@ -638,6 +640,10 @@ service cloud.firestore {
         isOptionalNullableBool(d, 'hideNameGlobally') &&
         isOptionalNullableBool(d, 'allowGlobalFriendRequests') &&
         isOptionalNullableString(d, 'registeredUsername', 0, 20) &&
+        isOptionalNullableString(d, 'presenceStatus', 0, 24) &&
+        isOptionalNullableTimestamp(d, 'lastSeenAt') &&
+        isOptionalNullableBool(d, 'showOnlineStatus') &&
+        isOptionalNullableBool(d, 'showLastSeen') &&
         isOptionalNullableTimestamp(d, 'createdAt') &&
         isOptionalNullableTimestamp(d, 'updatedAt');
     }
@@ -890,7 +896,8 @@ service cloud.firestore {
       return isStringLen(chatId, 3, 260) &&
         d.keys().hasOnly([
           'participants', 'lastMessage', 'lastSenderUid', 'lastSenderName',
-          'lastMessageAt', 'unreadBy', 'unreadCounts', 'clearedAtBy', 'updatedAt'
+          'lastMessageAt', 'unreadBy', 'unreadCounts', 'clearedAtBy',
+          'typingBy', 'pinnedBy', 'mutedBy', 'archivedBy', 'updatedAt'
         ]) &&
         d.keys().hasAll(['participants']) &&
         isValidUidPair(d.participants) &&
@@ -903,29 +910,50 @@ service cloud.firestore {
         isValidUnreadBy(d) &&
         isValidUnreadCounts(d) &&
         (!('clearedAtBy' in d) || d.clearedAtBy == null || (d.clearedAtBy is map && d.clearedAtBy.size() <= 2)) &&
+        isOptionalNullableBoundedMap(d, 'typingBy', 2) &&
+        (!('pinnedBy' in d) || d.pinnedBy == null || isValidUidListMax2(d.pinnedBy)) &&
+        (!('mutedBy' in d) || d.mutedBy == null || isValidUidListMax2(d.mutedBy)) &&
+        (!('archivedBy' in d) || d.archivedBy == null || isValidUidListMax2(d.archivedBy)) &&
         isOptionalNullableTimestamp(d, 'updatedAt');
     }
 
     function isValidDirectMessage(d) {
-      return d.keys().hasOnly(['senderUid', 'senderName', 'text', 'imageBase64', 'msgType', 'deletedFor', 'createdAt']) &&
+      return d.keys().hasOnly([
+          'senderUid', 'senderName', 'text', 'imageBase64', 'audioBase64', 'audioDurationMs',
+          'msgType', 'deletedFor', 'deliveredTo', 'readBy', 'replyToId', 'replyToSender',
+          'replyToText', 'reactions', 'editedAt', 'isForwarded', 'isPinned', 'createdAt'
+        ]) &&
         d.keys().hasAll(['senderUid', 'createdAt']) &&
         isStringLen(d.senderUid, 1, 128) &&
         isOptionalNullableString(d, 'senderName', 0, 20) &&
         isOptionalNullableString(d, 'text', 0, 500) &&
         isOptionalNullableString(d, 'imageBase64', 0, 320000) &&
-        (!('msgType' in d) || d.msgType == null || d.msgType in ['text', 'image', 'call']) &&
+        isOptionalNullableString(d, 'audioBase64', 0, 350000) &&
+        (!('audioDurationMs' in d) || d.audioDurationMs == null || isNonNegInt(d.audioDurationMs, 60000)) &&
+        (!('msgType' in d) || d.msgType == null || d.msgType in ['text', 'image', 'voice', 'call']) &&
         (!('deletedFor' in d) || d.deletedFor == null || isValidUidListMax2(d.deletedFor)) &&
+        (!('deliveredTo' in d) || d.deliveredTo == null || isValidUidListMax2(d.deliveredTo)) &&
+        (!('readBy' in d) || d.readBy == null || isValidUidListMax2(d.readBy)) &&
+        isOptionalNullableString(d, 'replyToId', 0, 128) &&
+        isOptionalNullableString(d, 'replyToSender', 0, 20) &&
+        isOptionalNullableString(d, 'replyToText', 0, 200) &&
+        isOptionalNullableBoundedMap(d, 'reactions', 5) &&
+        isOptionalNullableTimestamp(d, 'editedAt') &&
+        isOptionalNullableBool(d, 'isForwarded') &&
+        isOptionalNullableBool(d, 'isPinned') &&
         (
           ('text' in d && d.text is string && d.text.size() > 0) ||
-          ('imageBase64' in d && d.imageBase64 is string && d.imageBase64.size() > 0)
+          ('imageBase64' in d && d.imageBase64 is string && d.imageBase64.size() > 0) ||
+          ('audioBase64' in d && d.audioBase64 is string && d.audioBase64.size() > 0)
         ) &&
         d.createdAt is timestamp;
     }
 
     function isValidCall(d) {
       return d.keys().hasOnly([
-          'callerUid', 'calleeUid', 'callerName', 'callerAvatar', 'calleeName',
-          'roomId', 'groupId', 'groupName', 'status', 'offer', 'answer', 'createdAt', 'updatedAt'
+          'callerUid', 'calleeUid', 'callerName', 'callerAvatar', 'calleeName', 'calleeAvatar',
+          'roomId', 'groupId', 'groupName', 'status', 'offer', 'answer', 'durationSeconds',
+          'callerHeartbeatAt', 'calleeHeartbeatAt', 'createdAt', 'updatedAt'
         ]) &&
         d.keys().hasAll(['callerUid', 'calleeUid', 'callerName', 'status', 'createdAt']) &&
         isStringLen(d.callerUid, 1, 128) &&
@@ -934,20 +962,24 @@ service cloud.firestore {
         isStringLen(d.callerName, 1, 20) &&
         isOptionalNullableString(d, 'callerAvatar', 0, 32) &&
         isOptionalNullableString(d, 'calleeName', 0, 20) &&
+        isOptionalNullableString(d, 'calleeAvatar', 0, 32) &&
         isOptionalNullableString(d, 'roomId', 0, 6) &&
         isOptionalNullableString(d, 'groupId', 0, 64) &&
         isOptionalNullableString(d, 'groupName', 0, 24) &&
-        d.status in ['ringing', 'active', 'ended', 'declined', 'missed'] &&
+        d.status in ['initiated', 'ringing', 'accepted', 'connecting', 'active', 'reconnecting', 'ended', 'declined', 'cancelled', 'missed', 'failed'] &&
         isOptionalNullableSdpMap(d, 'offer') &&
         isOptionalNullableSdpMap(d, 'answer') &&
+        (!('durationSeconds' in d) || d.durationSeconds == null || isNonNegInt(d.durationSeconds, 86400)) &&
+        isOptionalNullableTimestamp(d, 'callerHeartbeatAt') &&
+        isOptionalNullableTimestamp(d, 'calleeHeartbeatAt') &&
         d.createdAt is timestamp &&
         isOptionalNullableTimestamp(d, 'updatedAt');
     }
 
     function isValidCallStatusTransition(prevStatus, nextStatus) {
-      return (prevStatus == 'ringing' && nextStatus in ['ringing', 'active', 'ended', 'declined', 'missed']) ||
-        (prevStatus == 'active' && nextStatus in ['active', 'ended']) ||
-        (prevStatus == nextStatus && prevStatus in ['ended', 'declined', 'missed']);
+      return (prevStatus in ['initiated', 'ringing'] && nextStatus in ['initiated', 'ringing', 'accepted', 'connecting', 'active', 'reconnecting', 'ended', 'declined', 'cancelled', 'missed', 'failed']) ||
+        (prevStatus in ['accepted', 'connecting', 'active', 'reconnecting'] && nextStatus in ['accepted', 'connecting', 'active', 'reconnecting', 'ended', 'failed']) ||
+        (prevStatus == nextStatus && prevStatus in ['ended', 'declined', 'cancelled', 'missed', 'failed']);
     }
 
     function isValidIceCandidate(d) {
@@ -1495,7 +1527,9 @@ service cloud.firestore {
           request.resource.data.createdAt == request.time;
         allow update: if chatExistsAndParticipant(chatId) &&
           isValidDirectMessage(request.resource.data) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedFor']);
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'deletedFor', 'deliveredTo', 'readBy', 'reactions', 'text', 'editedAt', 'isPinned'
+          ]);
         allow delete: if chatExistsAndParticipant(chatId);
       }
     }
@@ -1514,7 +1548,7 @@ service cloud.firestore {
         isValidCall(request.resource.data) &&
         request.resource.data.callerUid == request.auth.uid &&
         request.resource.data.calleeUid != request.auth.uid &&
-        request.resource.data.status == 'ringing' &&
+        request.resource.data.status in ['initiated', 'ringing'] &&
         !isBlockedBy(request.resource.data.calleeUid, request.auth.uid) &&
         request.resource.data.createdAt == request.time;
 

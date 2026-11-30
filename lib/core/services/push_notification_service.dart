@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 
-/// Native Android push / heads-up notification bridge for Messages & Voice Calls
-/// (works on Firebase Spark free tier with Android 13+ POST_NOTIFICATIONS support).
+/// Unified native Android notification, ongoing call notification, Direct Reply,
+/// and notification deep-link bridge for Messages, Voice Calls, Group Calls & Invites.
 class PushNotificationService {
   static const MethodChannel _channel = MethodChannel('melow/notifications');
 
@@ -16,19 +16,67 @@ class PushNotificationService {
     } catch (_) {}
   }
 
-  /// Registers a callback invoked when the user taps "Answer" on an incoming call
+  /// Tracks which group chat screen is currently open on screen.
+  static String? activeGroupChatId;
+
+  static void Function(String callId)? _onAnswerCall;
+  static void Function(Map<String, dynamic> navEvent)? _onNavigationEvent;
+  static void Function()? _onEndActiveCall;
+  static void Function()? _onToggleMuteCall;
+  static bool _handlerRegistered = false;
+
+  static void _ensureMethodHandler() {
+    if (_handlerRegistered) return;
+    _handlerRegistered = true;
+    _channel.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'onAnswerCallFromNotification':
+          final callId = call.arguments as String?;
+          if (callId != null && callId.isNotEmpty) {
+            _onAnswerCall?.call(callId);
+          }
+          break;
+        case 'onNotificationNavigation':
+          final args = call.arguments;
+          if (args is Map) {
+            _onNavigationEvent?.call(Map<String, dynamic>.from(args));
+          }
+          break;
+        case 'endActiveCallFromNotification':
+          _onEndActiveCall?.call();
+          break;
+        case 'toggleMuteFromNotification':
+          _onToggleMuteCall?.call();
+          break;
+      }
+    });
+  }
+
+  /// Registers a callback invoked when the user taps "Accept" on an incoming call
   /// notification from the lock screen or while using another app.
   static void setOnAnswerCallFromNotification(
     void Function(String callId)? handler,
   ) {
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onAnswerCallFromNotification') {
-        final callId = call.arguments as String?;
-        if (callId != null && callId.isNotEmpty && handler != null) {
-          handler(callId);
-        }
-      }
-    });
+    _ensureMethodHandler();
+    _onAnswerCall = handler;
+  }
+
+  /// Registers a callback for notification deep-link navigation (`view_call`, `open_chat`, `open_group`, `open_invites`).
+  static void setOnNotificationNavigation(
+    void Function(Map<String, dynamic> navEvent)? handler,
+  ) {
+    _ensureMethodHandler();
+    _onNavigationEvent = handler;
+  }
+
+  /// Registers callbacks for ongoing active call notification actions (`Mute/Unmute` and `End Call`).
+  static void setOngoingCallNotificationCallbacks({
+    void Function()? onToggleMute,
+    void Function()? onEndCall,
+  }) {
+    _ensureMethodHandler();
+    _onToggleMuteCall = onToggleMute;
+    _onEndActiveCall = onEndCall;
   }
 
   static Future<String?> consumePendingAutoAnswerCallId() async {
@@ -40,12 +88,28 @@ class PushNotificationService {
     }
   }
 
+  static Future<Map<String, dynamic>?> consumePendingNavigationEvent() async {
+    try {
+      final raw = await _channel.invokeMethod('consumePendingNavigationEvent');
+      if (raw is Map) {
+        return Map<String, dynamic>.from(raw);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static int messageNotificationIdFor(String chatId) =>
       100000 + (chatId.hashCode & 0x7FFF);
 
+  static int inviteNotificationIdFor(String key) =>
+      150000 + (key.hashCode & 0x7FFF);
+
   static Future<bool> requestPermission() async {
     try {
-      return await _channel.invokeMethod<bool>('requestNotificationPermission') ??
+      return await _channel
+              .invokeMethod<bool>('requestNotificationPermission') ??
           false;
     } catch (_) {
       return false;
@@ -57,16 +121,33 @@ class PushNotificationService {
     required String senderName,
     required String messagePreview,
     required int unreadCount,
+    String? friendUid,
+    String? groupId,
+    bool isInvite = false,
+    bool hidePreview = false,
   }) async {
     try {
       final title = unreadCount > 1
           ? '$senderName ($unreadCount new messages)'
           : senderName;
+      final body = hidePreview
+          ? 'New message received'
+          : (messagePreview.isNotEmpty
+              ? messagePreview
+              : 'Sent you a message');
+      final notifId = isInvite
+          ? inviteNotificationIdFor(chatId)
+          : messageNotificationIdFor(chatId);
       await _channel.invokeMethod('showMessageNotification', {
-        'id': messageNotificationIdFor(chatId),
+        'id': notifId,
         'title': title,
-        'body': messagePreview.isNotEmpty ? messagePreview : 'Sent you a message',
+        'body': body,
         'count': unreadCount,
+        'chatId': chatId,
+        if (friendUid != null) 'friendUid': friendUid,
+        'friendName': senderName,
+        if (groupId != null) 'groupId': groupId,
+        'isInvite': isInvite,
       });
     } catch (_) {}
   }
@@ -76,6 +157,9 @@ class PushNotificationService {
       await _channel.invokeMethod('cancelMessageNotification', {
         'id': messageNotificationIdFor(chatId),
       });
+      await _channel.invokeMethod('cancelMessageNotification', {
+        'id': inviteNotificationIdFor(chatId),
+      });
     } catch (_) {}
   }
 
@@ -84,6 +168,7 @@ class PushNotificationService {
     required String callerName,
     bool isGroupCall = false,
     String? groupName,
+    String? groupId,
   }) async {
     try {
       await _channel.invokeMethod('showCallNotification', {
@@ -91,7 +176,34 @@ class PushNotificationService {
         'callerName': callerName,
         'isGroupCall': isGroupCall,
         'groupName': groupName,
+        if (groupId != null) 'groupId': groupId,
       });
+    } catch (_) {}
+  }
+
+  static Future<void> showOngoingCallNotification({
+    required String callId,
+    required String participantName,
+    required bool isMuted,
+    required int connectedAtMs,
+    bool isGroupCall = false,
+    String? groupId,
+  }) async {
+    try {
+      await _channel.invokeMethod('showOngoingCallNotification', {
+        'callId': callId,
+        'participantName': participantName,
+        'isMuted': isMuted,
+        'connectedAtMs': connectedAtMs,
+        'isGroupCall': isGroupCall,
+        if (groupId != null) 'groupId': groupId,
+      });
+    } catch (_) {}
+  }
+
+  static Future<void> cancelOngoingCallNotification() async {
+    try {
+      await _channel.invokeMethod('cancelOngoingCallNotification');
     } catch (_) {}
   }
 
@@ -103,9 +215,6 @@ class PushNotificationService {
     } catch (_) {}
   }
 
-  /// Starts the native Android real-time background service (`MelowRealtimeAlertService`)
-  /// so incoming calls, messages, friend requests, and challenges ring and show
-  /// heads-up notifications even when the phone is locked or in another app.
   static Future<void> startBackgroundKeepAlive({String? uid}) async {
     try {
       await _channel.invokeMethod('startBackgroundKeepAlive', {

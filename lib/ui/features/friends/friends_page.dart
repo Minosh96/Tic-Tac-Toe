@@ -11,6 +11,7 @@ import '../../core/widgets/footer.dart';
 import '../../core/widgets/live_user_avatar.dart';
 import '../../core/widgets/melow_avatar.dart';
 import '../../core/widgets/notification_bell_button.dart';
+import '../chat/call_history_view.dart';
 import '../chat/friend_chat_screen.dart';
 import '../chat/voice_call_screen.dart';
 import '../groups/group_detail_screen.dart';
@@ -1558,6 +1559,12 @@ class _FriendsPageState extends State<FriendsPage> {
                           },
                         );
                       },
+                    ),
+                    // Call History Section (Incoming, Outgoing, Missed, Declined, Completed, Call Again & Open Chat)
+                    const SizedBox(height: 18),
+                    CallHistoryView(
+                      services: widget.services,
+                      me: me,
                     ),
                     // Blocked Players Section with Unblock Action
                     StreamBuilder<List<BlockedUserEntry>>(

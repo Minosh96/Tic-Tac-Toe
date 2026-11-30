@@ -271,6 +271,40 @@ class ProfileRepository {
     });
   }
 
+  DateTime _lastPresenceWriteAt = DateTime.fromMillisecondsSinceEpoch(0);
+  String _lastPresenceStatus = '';
+
+  /// Updates the signed-in user's availability state (`online`, `in_game`, `in_call`, `busy`, `offline`)
+  /// with throttling to avoid unnecessary continuous database writes (Part C.25).
+  Future<void> updatePresenceStatus(
+    String status, {
+    bool force = false,
+    bool? showOnlineStatus,
+    bool? showLastSeen,
+  }) async {
+    final uid = _auth.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    final now = DateTime.now();
+    if (!force &&
+        status == _lastPresenceStatus &&
+        now.difference(_lastPresenceWriteAt).inSeconds < 45 &&
+        showOnlineStatus == null &&
+        showLastSeen == null) {
+      return;
+    }
+    _lastPresenceStatus = status;
+    _lastPresenceWriteAt = now;
+    try {
+      await _userRef(uid).update({
+        'presenceStatus': status,
+        'lastSeenAt': FieldValue.serverTimestamp(),
+        if (showOnlineStatus != null) 'showOnlineStatus': showOnlineStatus,
+        if (showLastSeen != null) 'showLastSeen': showLastSeen,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+  }
+
   Future<UserProfile?> getProfile(String uid) async {
     final snap = await _userRef(uid).get();
     if (!snap.exists || snap.data() == null) return null;

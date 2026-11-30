@@ -7,6 +7,8 @@ import 'package:melow_tic_tac_toe/data/repositories/single_player_repository.dar
 import 'package:melow_tic_tac_toe/domain/bot_engine.dart';
 import 'package:melow_tic_tac_toe/domain/game_engine.dart';
 import 'package:melow_tic_tac_toe/domain/models/group_models.dart';
+import 'package:melow_tic_tac_toe/domain/models/social_models.dart';
+import 'package:melow_tic_tac_toe/domain/models/user_profile.dart';
 import 'package:melow_tic_tac_toe/ui/core/widgets/melow_avatar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -391,6 +393,74 @@ void main() {
         expect(avatar.emoji, isNot('🥷'));
         expect(avatar.emoji, isNot('🧑‍🚀'));
       }
+    });
+
+    test('DirectChatMessage tracks delivery & read receipts, voice notes, replies, edits, and reactions', () {
+      final msg = DirectChatMessage(
+        id: 'm100',
+        senderUid: 'u1',
+        senderName: 'Minosh',
+        text: 'Hello!',
+        msgType: 'voice',
+        audioBase64: 'TVUwOA==',
+        audioDurationMs: 4200,
+        deliveredTo: const ['u2'],
+        readBy: const ['u2'],
+        replyToId: 'm99',
+        replyToSender: 'Alex',
+        replyToText: 'Are you ready?',
+        reactions: const {'u2': '🔥'},
+        editedAt: DateTime(2026, 11, 30, 12, 0),
+        isForwarded: true,
+        isPinned: true,
+      );
+      expect(msg.hasVoiceNote, isTrue);
+      expect(msg.isDeliveredToPeer('u2'), isTrue);
+      expect(msg.isReadByPeer('u2'), isTrue);
+      expect(msg.isDeliveredToPeer('u3'), isFalse);
+      expect(msg.hasReply, isTrue);
+      expect(msg.isEdited, isTrue);
+      expect(msg.isForwarded, isTrue);
+      expect(msg.isPinned, isTrue);
+      expect(msg.reactions['u2'], '🔥');
+    });
+
+    test('VoiceCallSession tracks terminal states, peer lookup, and heartbeats', () {
+      final session = VoiceCallSession(
+        callId: 'c100',
+        callerUid: 'u1',
+        calleeUid: 'u2',
+        callerName: 'Minosh',
+        callerAvatar: 'astro',
+        calleeName: 'Alex',
+        calleeAvatar: 'fox',
+        status: 'active',
+        durationSeconds: 95,
+        callerHeartbeatAt: DateTime.now(),
+        calleeHeartbeatAt: DateTime.now(),
+      );
+      expect(session.isActive, isTrue);
+      expect(session.isTerminal, isFalse);
+      expect(session.peerUidFor('u1'), 'u2');
+      expect(session.peerNameFor('u1'), 'Alex');
+      expect(session.peerHeartbeatFor('u1'), isNotNull);
+    });
+
+    test('UserProfile formats presence status and respects privacy settings', () {
+      final onlineProfile = UserProfile(
+        uid: 'u1',
+        nickname: 'Minosh',
+        avatarId: 'astro',
+        preferredEmoji: '❌',
+        friendCode: 'MELOW111',
+        publicProfileEnabled: true,
+        leaderboardOptIn: true,
+        presenceStatus: 'in_call',
+        lastSeenAt: DateTime.now(),
+        showOnlineStatus: true,
+        showLastSeen: true,
+      );
+      expect(onlineProfile.formattedPresenceLabel, '📞 In a voice call');
     });
   });
 }

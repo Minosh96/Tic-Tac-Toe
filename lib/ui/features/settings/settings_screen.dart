@@ -132,6 +132,99 @@ class SettingsScreen extends StatelessWidget {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 16),
+                  const _SectionHeader(
+                    title: 'Communication Settings (Voice Calls & Messaging)',
+                  ),
+                  Card(
+                    child: Column(
+                      children: [
+                        SwitchListTile(
+                          secondary: const Icon(Icons.done_all_rounded),
+                          title: const Text('Read Receipts (Blue Ticks)'),
+                          subtitle: const Text(
+                            'Show double blue ticks when messages are read',
+                          ),
+                          value: prefs.readReceiptsEnabled,
+                          onChanged: (v) => prefs.setReadReceiptsEnabled(v),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.circle_notifications_outlined),
+                          title: const Text('Online Status Visibility'),
+                          subtitle: const Text(
+                            'Allow friends to see when you are online, in a game, or in a call',
+                          ),
+                          value: prefs.showOnlineStatus,
+                          onChanged: (v) async {
+                            await prefs.setShowOnlineStatus(v);
+                            await services.profile.updatePresenceStatus(
+                              'online',
+                              force: true,
+                              showOnlineStatus: v,
+                            );
+                          },
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.schedule_rounded),
+                          title: const Text('Last Seen Visibility'),
+                          subtitle: const Text(
+                            'Allow friends to see your last seen time',
+                          ),
+                          value: prefs.showLastSeen,
+                          onChanged: (v) async {
+                            await prefs.setShowLastSeen(v);
+                            await services.profile.updatePresenceStatus(
+                              'online',
+                              force: true,
+                              showLastSeen: v,
+                            );
+                          },
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.visibility_outlined),
+                          title: const Text('Lock-Screen & Notification Message Previews'),
+                          subtitle: const Text(
+                            'Show message text preview inside notifications',
+                          ),
+                          value: prefs.messagePreviewEnabled,
+                          onChanged: (v) => prefs.setMessagePreviewEnabled(v),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.notifications_active_outlined),
+                          title: const Text('In-Game Message Banners'),
+                          subtitle: const Text(
+                            'Show compact message banners while playing a match',
+                          ),
+                          value: prefs.inGameMessageBanners,
+                          onChanged: (v) => prefs.setInGameMessageBanners(v),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.speaker_phone_rounded),
+                          title: const Text('Default Speakerphone on Voice Calls'),
+                          subtitle: const Text(
+                            'Start 1-on-1 and Group voice calls with speakerphone on',
+                          ),
+                          value: prefs.defaultCallSpeaker,
+                          onChanged: (v) => prefs.setDefaultCallSpeaker(v),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.cloud_download_outlined),
+                          title: const Text('Auto-Download Chat Media & Voice Notes'),
+                          subtitle: const Text(
+                            'Automatically load photos and voice notes in conversations',
+                          ),
+                          value: prefs.autoDownloadMedia,
+                          onChanged: (v) => prefs.setAutoDownloadMedia(v),
+                        ),
+                      ],
+                    ),
+                  ),
                   if (profile != null) ...[
                     const SizedBox(height: 16),
                     const _SectionHeader(title: 'Privacy & Profile Management'),
@@ -497,7 +590,7 @@ class SettingsScreen extends StatelessWidget {
                     child: ListTile(
                       leading: const Icon(Icons.info_outline_rounded),
                       title: const Text('About Melow Tic Tac Toe'),
-                      subtitle: const Text('Version 3.9.4 • Melow Labs'),
+                      subtitle: const Text('Version 4.0.0 • Melow Labs'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.push(
                         context,
