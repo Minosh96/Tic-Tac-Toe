@@ -11,6 +11,7 @@ import '../../../main.dart';
 import '../../core/app_theme.dart';
 import '../../core/widgets/live_user_avatar.dart';
 import '../chat/friend_chat_screen.dart';
+import '../chat/video_call_screen.dart';
 import '../chat/voice_call_screen.dart';
 import '../friends/friends_page.dart';
 import '../groups/group_detail_screen.dart';
@@ -192,11 +193,20 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       // Post high-priority Android call notification for newly ringing calls.
       for (final call in calls) {
         if (_activeRingingCallIds.add(call.callId)) {
+          // If user is already in a different active call, reject new 1-on-1 call as 'busy'
+          if (widget.services.callController.hasActiveSession &&
+              widget.services.callController.callId != call.callId &&
+              !call.isGroupCall) {
+            widget.services.voiceCall.updateCallStatus(call.callId, 'busy');
+            continue;
+          }
           PushNotificationService.showCallNotification(
             callId: call.callId,
             callerName: call.callerName,
             isGroupCall: call.isGroupCall,
             groupName: call.groupName,
+            groupId: call.groupId,
+            isVideoCall: call.isVideoCall,
           );
         }
       }
@@ -333,6 +343,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ),
                 ),
               );
+            } else if (widget.services.callController.isVideoCall) {
+              nav.push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      VideoCallScreen.active(services: widget.services),
+                ),
+              );
             } else {
               nav.push(
                 MaterialPageRoute(
@@ -420,10 +437,15 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         } else if (session.isRinging) {
           nav.push(
             MaterialPageRoute(
-              builder: (_) => VoiceCallScreen.incoming(
-                services: widget.services,
-                session: session,
-              ),
+              builder: (_) => session.isVideoCall
+                  ? VideoCallScreen.incoming(
+                      services: widget.services,
+                      session: session,
+                    )
+                  : VoiceCallScreen.incoming(
+                      services: widget.services,
+                      session: session,
+                    ),
             ),
           );
         }
@@ -632,7 +654,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                                 Text(
                                   incoming.isGroupCall
                                       ? 'Incoming group voice call…'
-                                      : 'Incoming voice call…',
+                                      : (incoming.isVideoCall
+                                          ? '📹 Incoming video call…'
+                                          : 'Incoming voice call…'),
                                   style: const TextStyle(
                                     color: AppTheme.cyanAccent,
                                     fontSize: 12,
@@ -656,12 +680,14 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                             },
                           ),
                           IconButton.filled(
-                            tooltip: 'Answer',
+                            tooltip: incoming.isVideoCall ? 'Accept Video' : 'Answer',
                             style: IconButton.styleFrom(
                               backgroundColor: Colors.green,
                             ),
-                            icon: const Icon(
-                              Icons.call_rounded,
+                            icon: Icon(
+                              incoming.isVideoCall
+                                  ? Icons.videocam_rounded
+                                  : Icons.call_rounded,
                               color: Colors.white,
                             ),
                             onPressed: () {
@@ -678,6 +704,16 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                                       myName: incoming.calleeName,
                                       myAvatar: 'astro',
                                       incomingAlertCallId: incoming.callId,
+                                    ),
+                                  ),
+                                );
+                              } else if (incoming.isVideoCall) {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => VideoCallScreen.incoming(
+                                      services: widget.services,
+                                      session: incoming,
                                     ),
                                   ),
                                 );

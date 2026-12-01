@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model — Melow Tic Tac Toe v3.8.0
+// Assumed Data Model — Melow Tic Tac Toe v4.1.0
 // ===============================================================
 //
 // Collection: rooms/{roomId}
@@ -73,8 +73,8 @@ rules_version = '2';
 //   - updatedAt: timestamp (optional)
 //
 // Subcollection: users/{uid}/private/{docId} (Owner-only private preferences/settings)
-//   - Bounded map (<=30 keys), optional createdAt (immutable)/updatedAt timestamps,
-//     optional hiddenRivalUids list (<=500 items).
+//   - Bounded map (<=40 keys), optional createdAt (immutable)/updatedAt timestamps,
+//     optional hiddenRivalUids/hiddenRivals list (<=500 items).
 //
 // Subcollection: users/{uid}/friends/{friendUid}
 // Fields:
@@ -217,19 +217,33 @@ rules_version = '2';
 //   - deletedFor: list<string> (optional, nullable, <=2 UIDs; only field mutable on update by participants)
 //   - createdAt: timestamp (required, == request.time on create, immutable)
 //
-// Collection: calls/{callId} (WebRTC P2P & Group voice call signaling)
+// Collection: calls/{callId} (WebRTC P2P Voice/Video & Group voice call signaling)
 // Fields:
 //   - callerUid: string (required, == auth.uid on create, immutable)
 //   - calleeUid: string (required, != callerUid, immutable)
 //   - callerName: string (required, 1..20)
 //   - callerAvatar: string (optional, nullable, 0..32)
 //   - calleeName: string (optional, nullable, 0..20)
-//   - roomId: string (optional, nullable, 0..6)
-//   - groupId: string (optional, nullable, 0..64)
+//   - calleeAvatar: string (optional, nullable, 0..32)
+//   - roomId: string (optional, nullable, 0..6, immutable)
+//   - groupId: string (optional, nullable, 0..64, immutable)
 //   - groupName: string (optional, nullable, 0..24)
-//   - status: string (required, 'ringing' on create -> 'active'|'ended'|'declined'|'missed')
+//   - status: string (required, 'initiated'|'ringing' on create -> 'accepted'|'connecting'|'active'|'reconnecting'|'ended'|'declined'|'cancelled'|'missed'|'busy'|'failed')
+//   - callType: string (optional, nullable, 'voice' | 'video'; defaults to 'voice' if absent)
+//   - callerCameraOn: bool (optional, nullable; only caller may change on update)
+//   - calleeCameraOn: bool (optional, nullable; only callee may change on update)
+//   - callerMicMuted: bool (optional, nullable; only caller may change on update)
+//   - calleeMicMuted: bool (optional, nullable; only callee may change on update)
+//   - videoUpgradeState: string (optional, nullable, 'none' | 'requested' | 'accepted' | 'declined')
+//   - videoUpgradeRequesterUid: string (optional, nullable, 1..128, callerUid or calleeUid)
+//   - videoQuality: string (optional, nullable, 'auto' | 'data_saver' | 'high')
 //   - offer: map (optional, nullable, keys subset of ['type', 'sdp'])
 //   - answer: map (optional, nullable, keys subset of ['type', 'sdp'])
+//   - renegotiationOffer: map (optional, nullable, keys subset of ['type', 'sdp'])
+//   - renegotiationAnswer: map (optional, nullable, keys subset of ['type', 'sdp'])
+//   - durationSeconds: int (optional, nullable, 0..86400)
+//   - callerHeartbeatAt: timestamp (optional, nullable)
+//   - calleeHeartbeatAt: timestamp (optional, nullable)
 //   - createdAt: timestamp (required, == request.time on create, immutable)
 //   - updatedAt: timestamp (optional, nullable)
 //
@@ -650,10 +664,11 @@ service cloud.firestore {
 
     function isValidPrivateDoc(d, docId) {
       return isStringLen(docId, 1, 64) &&
-        d.keys().size() <= 30 &&
+        d.keys().size() <= 40 &&
         isOptionalNullableTimestamp(d, 'createdAt') &&
         isOptionalNullableTimestamp(d, 'updatedAt') &&
-        (!('hiddenRivalUids' in d) || (d.hiddenRivalUids is list && d.hiddenRivalUids.size() <= 500));
+        (!('hiddenRivalUids' in d) || d.hiddenRivalUids == null || (d.hiddenRivalUids is list && d.hiddenRivalUids.size() <= 500)) &&
+        (!('hiddenRivals' in d) || d.hiddenRivals == null || (d.hiddenRivals is list && d.hiddenRivals.size() <= 500));
     }
 
     function isValidFriendEntry(d, ownerUid, friendUid) {
@@ -952,8 +967,12 @@ service cloud.firestore {
     function isValidCall(d) {
       return d.keys().hasOnly([
           'callerUid', 'calleeUid', 'callerName', 'callerAvatar', 'calleeName', 'calleeAvatar',
-          'roomId', 'groupId', 'groupName', 'status', 'offer', 'answer', 'durationSeconds',
-          'callerHeartbeatAt', 'calleeHeartbeatAt', 'createdAt', 'updatedAt'
+          'roomId', 'groupId', 'groupName', 'status', 'callType',
+          'callerCameraOn', 'calleeCameraOn', 'callerMicMuted', 'calleeMicMuted',
+          'videoUpgradeState', 'videoUpgradeRequesterUid', 'videoQuality',
+          'offer', 'answer', 'renegotiationOffer', 'renegotiationAnswer',
+          'durationSeconds', 'callerHeartbeatAt', 'calleeHeartbeatAt',
+          'createdAt', 'updatedAt'
         ]) &&
         d.keys().hasAll(['callerUid', 'calleeUid', 'callerName', 'status', 'createdAt']) &&
         isStringLen(d.callerUid, 1, 128) &&
@@ -966,9 +985,22 @@ service cloud.firestore {
         isOptionalNullableString(d, 'roomId', 0, 6) &&
         isOptionalNullableString(d, 'groupId', 0, 64) &&
         isOptionalNullableString(d, 'groupName', 0, 24) &&
-        d.status in ['initiated', 'ringing', 'accepted', 'connecting', 'active', 'reconnecting', 'ended', 'declined', 'cancelled', 'missed', 'failed'] &&
+        d.status in ['initiated', 'ringing', 'accepted', 'connecting', 'active', 'reconnecting', 'ended', 'declined', 'cancelled', 'missed', 'busy', 'failed'] &&
+        (!('callType' in d) || d.callType == null || d.callType in ['voice', 'video']) &&
+        isOptionalNullableBool(d, 'callerCameraOn') &&
+        isOptionalNullableBool(d, 'calleeCameraOn') &&
+        isOptionalNullableBool(d, 'callerMicMuted') &&
+        isOptionalNullableBool(d, 'calleeMicMuted') &&
+        (!('videoUpgradeState' in d) || d.videoUpgradeState == null || d.videoUpgradeState in ['none', 'requested', 'accepted', 'declined']) &&
+        (!('videoUpgradeRequesterUid' in d) || d.videoUpgradeRequesterUid == null || (
+          isStringLen(d.videoUpgradeRequesterUid, 1, 128) &&
+          (d.videoUpgradeRequesterUid == d.callerUid || d.videoUpgradeRequesterUid == d.calleeUid)
+        )) &&
+        (!('videoQuality' in d) || d.videoQuality == null || d.videoQuality in ['auto', 'data_saver', 'high']) &&
         isOptionalNullableSdpMap(d, 'offer') &&
         isOptionalNullableSdpMap(d, 'answer') &&
+        isOptionalNullableSdpMap(d, 'renegotiationOffer') &&
+        isOptionalNullableSdpMap(d, 'renegotiationAnswer') &&
         (!('durationSeconds' in d) || d.durationSeconds == null || isNonNegInt(d.durationSeconds, 86400)) &&
         isOptionalNullableTimestamp(d, 'callerHeartbeatAt') &&
         isOptionalNullableTimestamp(d, 'calleeHeartbeatAt') &&
@@ -977,9 +1009,9 @@ service cloud.firestore {
     }
 
     function isValidCallStatusTransition(prevStatus, nextStatus) {
-      return (prevStatus in ['initiated', 'ringing'] && nextStatus in ['initiated', 'ringing', 'accepted', 'connecting', 'active', 'reconnecting', 'ended', 'declined', 'cancelled', 'missed', 'failed']) ||
+      return (prevStatus in ['initiated', 'ringing'] && nextStatus in ['initiated', 'ringing', 'accepted', 'connecting', 'active', 'reconnecting', 'ended', 'declined', 'cancelled', 'missed', 'busy', 'failed']) ||
         (prevStatus in ['accepted', 'connecting', 'active', 'reconnecting'] && nextStatus in ['accepted', 'connecting', 'active', 'reconnecting', 'ended', 'failed']) ||
-        (prevStatus == nextStatus && prevStatus in ['ended', 'declined', 'cancelled', 'missed', 'failed']);
+        (prevStatus == nextStatus && prevStatus in ['ended', 'declined', 'cancelled', 'missed', 'busy', 'failed']);
     }
 
     function isValidIceCandidate(d) {
@@ -1535,7 +1567,7 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // 14. WebRTC Peer-to-Peer Voice Calls
+    // 14. WebRTC Peer-to-Peer Voice & Video Calls
     // ===============================================================
 
     match /calls/{callId} {
@@ -1549,13 +1581,22 @@ service cloud.firestore {
         request.resource.data.callerUid == request.auth.uid &&
         request.resource.data.calleeUid != request.auth.uid &&
         request.resource.data.status in ['initiated', 'ringing'] &&
+        (!('videoUpgradeRequesterUid' in request.resource.data) ||
+          request.resource.data.videoUpgradeRequesterUid == null ||
+          request.resource.data.videoUpgradeRequesterUid == request.auth.uid) &&
         !isBlockedBy(request.resource.data.calleeUid, request.auth.uid) &&
         request.resource.data.createdAt == request.time;
 
       allow update: if signedIn() &&
         isValidCall(request.resource.data) &&
         (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid) &&
-        areImmutableFieldsUnchanged(['callerUid', 'calleeUid', 'createdAt']) &&
+        areImmutableFieldsUnchanged(['callerUid', 'calleeUid', 'createdAt', 'groupId', 'roomId']) &&
+        (areImmutableFieldsUnchanged(['callerCameraOn', 'callerMicMuted']) || request.auth.uid == resource.data.callerUid) &&
+        (areImmutableFieldsUnchanged(['calleeCameraOn', 'calleeMicMuted']) || request.auth.uid == resource.data.calleeUid) &&
+        (areImmutableFieldsUnchanged(['videoUpgradeRequesterUid']) ||
+          !('videoUpgradeRequesterUid' in request.resource.data) ||
+          request.resource.data.videoUpgradeRequesterUid == null ||
+          request.resource.data.videoUpgradeRequesterUid == request.auth.uid) &&
         isValidCallStatusTransition(resource.data.status, request.resource.data.status);
 
       allow delete: if signedIn() && (

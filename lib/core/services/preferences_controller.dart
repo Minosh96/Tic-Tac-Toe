@@ -40,6 +40,12 @@ class PreferencesController extends ChangeNotifier {
   static const _kWhoCanCallMe = 'melow_who_can_call_me';
   static const _kWhoCanMessageMe = 'melow_who_can_message_me';
   static const _kAutoDownloadMedia = 'melow_auto_download_media';
+  static const _kDefaultFrontCamera = 'melow_default_front_camera';
+  static const _kPreferredVideoQuality = 'melow_preferred_video_quality';
+  static const _kJoinVideoCameraOff = 'melow_join_video_camera_off';
+  static const _kPipEnabled = 'melow_pip_enabled';
+  static const _kMobileDataSaver = 'melow_mobile_data_saver';
+  static const _kWhoCanVideoCallMe = 'melow_who_can_video_call_me';
 
   ThemeMode _themeMode;
   bool _soundEnabled;
@@ -60,6 +66,12 @@ class PreferencesController extends ChangeNotifier {
   String _whoCanCallMe = 'friends'; // 'everyone' | 'friends' | 'nobody'
   String _whoCanMessageMe = 'friends'; // 'everyone' | 'friends' | 'nobody'
   bool _autoDownloadMedia = true;
+  bool _defaultFrontCamera = true;
+  String _preferredVideoQuality = 'auto'; // 'auto' | 'data_saver' | 'high'
+  bool _joinVideoCameraOff = false;
+  bool _pipEnabled = true;
+  bool _mobileDataSaver = false;
+  String _whoCanVideoCallMe = 'friends'; // 'everyone' | 'friends' | 'nobody'
 
   ThemeMode get themeMode => _themeMode;
   bool get soundEnabled => _soundEnabled;
@@ -80,6 +92,16 @@ class PreferencesController extends ChangeNotifier {
   String get whoCanCallMe => _whoCanCallMe;
   String get whoCanMessageMe => _whoCanMessageMe;
   bool get autoDownloadMedia => _autoDownloadMedia;
+  bool get defaultFrontCamera => _defaultFrontCamera;
+  String get preferredVideoQuality => _preferredVideoQuality;
+  bool get joinVideoCameraOff => _joinVideoCameraOff;
+  bool get pipEnabled => _pipEnabled;
+  bool get mobileDataSaver => _mobileDataSaver;
+  String get whoCanVideoCallMe => _whoCanVideoCallMe;
+
+  /// Effective video quality accounting for mobile data saver mode.
+  String get effectiveVideoQuality =>
+      _mobileDataSaver ? 'data_saver' : _preferredVideoQuality;
 
   Future<void> Function(Map<String, dynamic> prefs)? onCloudSync;
 
@@ -112,6 +134,12 @@ class PreferencesController extends ChangeNotifier {
       _whoCanCallMe = sp.getString(_kWhoCanCallMe) ?? 'friends';
       _whoCanMessageMe = sp.getString(_kWhoCanMessageMe) ?? 'friends';
       _autoDownloadMedia = sp.getBool(_kAutoDownloadMedia) ?? true;
+      _defaultFrontCamera = sp.getBool(_kDefaultFrontCamera) ?? true;
+      _preferredVideoQuality = sp.getString(_kPreferredVideoQuality) ?? 'auto';
+      _joinVideoCameraOff = sp.getBool(_kJoinVideoCameraOff) ?? false;
+      _pipEnabled = sp.getBool(_kPipEnabled) ?? true;
+      _mobileDataSaver = sp.getBool(_kMobileDataSaver) ?? false;
+      _whoCanVideoCallMe = sp.getString(_kWhoCanVideoCallMe) ?? 'friends';
       notifyListeners();
     } catch (_) {
       // Fall back to defaults in tests or restricted environments.
@@ -182,6 +210,30 @@ class PreferencesController extends ChangeNotifier {
     if (data['autoDownloadMedia'] is bool) {
       _autoDownloadMedia = data['autoDownloadMedia'] as bool;
     }
+    if (data['defaultFrontCamera'] is bool) {
+      _defaultFrontCamera = data['defaultFrontCamera'] as bool;
+    }
+    if (data['preferredVideoQuality'] is String) {
+      final q = data['preferredVideoQuality'] as String;
+      if (q == 'auto' || q == 'data_saver' || q == 'high') {
+        _preferredVideoQuality = q;
+      }
+    }
+    if (data['joinVideoCameraOff'] is bool) {
+      _joinVideoCameraOff = data['joinVideoCameraOff'] as bool;
+    }
+    if (data['pipEnabled'] is bool) {
+      _pipEnabled = data['pipEnabled'] as bool;
+    }
+    if (data['mobileDataSaver'] is bool) {
+      _mobileDataSaver = data['mobileDataSaver'] as bool;
+    }
+    if (data['whoCanVideoCallMe'] is String) {
+      final w = data['whoCanVideoCallMe'] as String;
+      if (w == 'everyone' || w == 'friends' || w == 'nobody') {
+        _whoCanVideoCallMe = w;
+      }
+    }
     notifyListeners();
   }
 
@@ -205,6 +257,12 @@ class PreferencesController extends ChangeNotifier {
         'whoCanCallMe': _whoCanCallMe,
         'whoCanMessageMe': _whoCanMessageMe,
         'autoDownloadMedia': _autoDownloadMedia,
+        'defaultFrontCamera': _defaultFrontCamera,
+        'preferredVideoQuality': _preferredVideoQuality,
+        'joinVideoCameraOff': _joinVideoCameraOff,
+        'pipEnabled': _pipEnabled,
+        'mobileDataSaver': _mobileDataSaver,
+        'whoCanVideoCallMe': _whoCanVideoCallMe,
       };
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -343,6 +401,54 @@ class PreferencesController extends ChangeNotifier {
     await _persist();
   }
 
+  Future<void> setDefaultFrontCamera(bool value) async {
+    if (_defaultFrontCamera == value) return;
+    _defaultFrontCamera = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setPreferredVideoQuality(String value) async {
+    if ((value != 'auto' && value != 'data_saver' && value != 'high') ||
+        _preferredVideoQuality == value) {
+      return;
+    }
+    _preferredVideoQuality = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setJoinVideoCameraOff(bool value) async {
+    if (_joinVideoCameraOff == value) return;
+    _joinVideoCameraOff = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setPipEnabled(bool value) async {
+    if (_pipEnabled == value) return;
+    _pipEnabled = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setMobileDataSaver(bool value) async {
+    if (_mobileDataSaver == value) return;
+    _mobileDataSaver = value;
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> setWhoCanVideoCallMe(String value) async {
+    if ((value != 'everyone' && value != 'friends' && value != 'nobody') ||
+        _whoCanVideoCallMe == value) {
+      return;
+    }
+    _whoCanVideoCallMe = value;
+    notifyListeners();
+    await _persist();
+  }
+
   /// Resets all local preferences to brand-new defaults (used on permanent account deletion).
   Future<void> resetAllSettingsToDefault() async {
     _themeMode = ThemeMode.system;
@@ -353,6 +459,12 @@ class PreferencesController extends ChangeNotifier {
     _favoriteBoardSize = 3;
     _favoriteMode = 'classic';
     _hiddenRivals.clear();
+    _defaultFrontCamera = true;
+    _preferredVideoQuality = 'auto';
+    _joinVideoCameraOff = false;
+    _pipEnabled = true;
+    _mobileDataSaver = false;
+    _whoCanVideoCallMe = 'friends';
     notifyListeners();
     try {
       final sp = await SharedPreferences.getInstance();
@@ -382,6 +494,12 @@ class PreferencesController extends ChangeNotifier {
       await sp.setString(_kWhoCanCallMe, _whoCanCallMe);
       await sp.setString(_kWhoCanMessageMe, _whoCanMessageMe);
       await sp.setBool(_kAutoDownloadMedia, _autoDownloadMedia);
+      await sp.setBool(_kDefaultFrontCamera, _defaultFrontCamera);
+      await sp.setString(_kPreferredVideoQuality, _preferredVideoQuality);
+      await sp.setBool(_kJoinVideoCameraOff, _joinVideoCameraOff);
+      await sp.setBool(_kPipEnabled, _pipEnabled);
+      await sp.setBool(_kMobileDataSaver, _mobileDataSaver);
+      await sp.setString(_kWhoCanVideoCallMe, _whoCanVideoCallMe);
     } catch (_) {}
     final sync = onCloudSync;
     if (sync != null) {

@@ -6,6 +6,9 @@ import '../../../domain/models/social_models.dart';
 import '../../core/app_theme.dart';
 import '../../core/widgets/footer.dart';
 import '../../core/widgets/melow_avatar.dart';
+import '../chat/friend_chat_screen.dart';
+import '../chat/video_call_screen.dart';
+import '../chat/voice_call_screen.dart';
 
 /// Phase 11 Head-to-Head Rivalry Screen between the current player and a rival.
 class RivalryScreen extends StatelessWidget {
@@ -182,6 +185,89 @@ class RivalryScreen extends StatelessWidget {
                         },
                         icon: const Icon(Icons.sports_esports_rounded),
                         label: Text('Challenge $opponentName'),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => FriendChatScreen(
+                                      services: services,
+                                      friendUid: opponentUid,
+                                      friendName: opponentName,
+                                      friendAvatar: opponentAvatar,
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.chat_rounded, size: 16),
+                              label: const FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Chat'),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                final me =
+                                    await services.profile.getProfile(myUid);
+                                if (me == null || !context.mounted) return;
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => VoiceCallScreen.outgoing(
+                                      services: services,
+                                      calleeUid: opponentUid,
+                                      calleeName: opponentName,
+                                      calleeAvatar: opponentAvatar,
+                                      callerName: me.nickname,
+                                      callerAvatar: me.avatarId,
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.call_rounded, size: 16),
+                              label: const FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Voice'),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                final me =
+                                    await services.profile.getProfile(myUid);
+                                if (me == null || !context.mounted) return;
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => VideoCallScreen.outgoing(
+                                      services: services,
+                                      calleeUid: opponentUid,
+                                      calleeName: opponentName,
+                                      calleeAvatar: opponentAvatar,
+                                      callerName: me.nickname,
+                                      callerAvatar: me.avatarId,
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.videocam_rounded, size: 16),
+                              label: const FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text('Video'),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

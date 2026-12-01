@@ -225,6 +225,205 @@ class VoiceCallRepository {
     } catch (_) {}
   }
 
+  Future<bool> requestCameraPermission() async {
+    try {
+      return await _audioChannel
+              .invokeMethod<bool>('requestCameraPermission') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isPictureInPictureSupported() async {
+    try {
+      return await _audioChannel
+              .invokeMethod<bool>('isPictureInPictureSupported') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> enterPictureInPictureMode() async {
+    try {
+      return await _audioChannel
+              .invokeMethod<bool>('enterPictureInPictureMode') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setVideoCallPipState({
+    required bool active,
+    required bool enabled,
+  }) async {
+    try {
+      await _audioChannel.invokeMethod('setVideoCallPipState', {
+        'active': active,
+        'enabled': enabled,
+      });
+    } catch (_) {}
+  }
+
+  /// Checks whether [uid] is currently engaged in another active call session.
+  Future<bool> isUserBusy(String uid) async {
+    try {
+      final userSnap = await _db.collection('users').doc(uid).get();
+      final data = userSnap.data();
+      if (data != null && data['presenceStatus'] == 'in_call') {
+        final ts = data['lastSeenAt'] ?? data['updatedAt'];
+        if (ts is Timestamp &&
+            DateTime.now().difference(ts.toDate()).inSeconds < 90) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Updates live camera/mic/quality/callType metadata on the call document.
+  Future<void> updateCallMediaState({
+    required String callId,
+    required bool isCaller,
+    bool? cameraOn,
+    bool? micMuted,
+    String? callType,
+    String? videoQuality,
+  }) async {
+    try {
+      final updates = <String, dynamic>{
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (cameraOn != null) {
+        updates[isCaller ? 'callerCameraOn' : 'calleeCameraOn'] = cameraOn;
+      }
+      if (micMuted != null) {
+        updates[isCaller ? 'callerMicMuted' : 'calleeMicMuted'] = micMuted;
+      }
+      if (callType != null) {
+        updates['callType'] = callType;
+      }
+      if (videoQuality != null) {
+        updates['videoQuality'] = videoQuality;
+      }
+      await _db.collection('calls').doc(callId).update(updates);
+    } catch (_) {}
+  }
+
+  /// Requests upgrading an active 1-on-1 voice call to a video call.
+  Future<void> requestVideoUpgrade({
+    required String callId,
+    required String requesterUid,
+  }) async {
+    try {
+      await _db.collection('calls').doc(callId).update({
+        'videoUpgradeState': 'requested',
+        'videoUpgradeRequesterUid': requesterUid,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+  }
+
+  /// Responds to an incoming voice -> video upgrade request on the same call session.
+  Future<void> respondVideoUpgrade({
+    required String callId,
+    required bool accepted,
+    required bool isCaller,
+    required bool responderCameraOn,
+  }) async {
+    try {
+      final updates = <String, dynamic>{
+        'videoUpgradeState': accepted ? 'accepted' : 'declined',
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (accepted) {
+        updates['callType'] = 'video';
+        updates[isCaller ? 'callerCameraOn' : 'calleeCameraOn'] =
+            responderCameraOn;
+      }
+      await _db.collection('calls').doc(callId).update(updates);
+    } catch (_) {}
+  }
+
+  static Map<String, dynamic> _videoConstraintsFor(
+    String quality,
+    bool frontCamera,
+  ) {
+    final int width;
+    final int height;
+    final int fps;
+    switch (quality) {
+      case 'data_saver':
+      case 'low':
+        width = 320;
+        height = 240;
+        fps = 15;
+        break;
+      case 'high':
+        width = 1280;
+        height = 720;
+        fps = 30;
+        break;
+      default:
+        width = 640;
+        height = 480;
+        fps = 24;
+        break;
+    }
+    return {
+      'facingMode': frontCamera ? 'user' : 'environment',
+      'width': {'ideal': width},
+      'height': {'ideal': height},
+      'frameRate': {'ideal': fps},
+    };
+  }
+
+  Future<({MediaStream stream, bool cameraActive})> _openCallMediaStream({
+    required bool wantVideo,
+    required bool frontCamera,
+    required String videoQuality,
+  }) async {
+    await _requestNativeMicPermission();
+    await _configureAndroidAudio(enabled: true, speaker: true);
+
+    bool useVideo = false;
+    if (wantVideo) {
+      useVideo = await requestCameraPermission();
+    }
+
+    if (useVideo) {
+      try {
+        final stream = await navigator.mediaDevices.getUserMedia({
+          'audio': _audioConstraints['audio'],
+          'video': _videoConstraintsFor(videoQuality, frontCamera),
+        });
+        for (final track in stream.getAudioTracks()) {
+          track.enabled = true;
+        }
+        return (stream: stream, cameraActive: stream.getVideoTracks().isNotEmpty);
+      } catch (_) {
+        // Camera unavailable or busy — fall back cleanly to audio-only!
+      }
+    }
+
+    try {
+      final stream = await navigator.mediaDevices.getUserMedia(_audioConstraints);
+      for (final track in stream.getAudioTracks()) {
+        track.enabled = true;
+      }
+      return (stream: stream, cameraActive: false);
+    } catch (_) {
+      await _configureAndroidAudio(enabled: false);
+      throw Exception(
+        'Could not access microphone. Please check Android Microphone permission.',
+      );
+    }
+  }
+
   /// Voice Note (Voice Message) Recording & Playback API.
   Future<void> startVoiceNoteRecording({
     required void Function(double amplitude, int elapsedMs) onWaveform,
@@ -322,34 +521,36 @@ class VoiceCallRepository {
     } catch (_) {}
   }
 
-  Future<MediaStream> _openMicrophoneStream() async {
-    await _requestNativeMicPermission();
-    await _configureAndroidAudio(enabled: true, speaker: true);
-    try {
-      final stream = await navigator.mediaDevices.getUserMedia(_audioConstraints);
-      for (final track in stream.getAudioTracks()) {
-        track.enabled = true;
-      }
-      return stream;
-    } catch (_) {
-      await _configureAndroidAudio(enabled: false);
-      throw Exception(
-        'Could not access microphone. Please check Android Microphone permission.',
-      );
-    }
-  }
-
-  /// Creates an outgoing hands-free real-time voice call.
+  /// Creates an outgoing hands-free real-time 1-on-1 voice or video call.
+  /// Privacy guarantee: for outgoing video calls, local preview runs immediately
+  /// while video transmission is withheld until the recipient accepts the call.
   Future<ActiveVoiceCall> startVoiceCall({
     required String calleeUid,
     required String calleeName,
     required String callerName,
     required String callerAvatar,
     String? roomId,
+    bool isVideoCall = false,
+    bool initialCameraOn = true,
+    bool frontCamera = true,
+    String videoQuality = 'auto',
   }) async {
     final callerUid = currentUid;
     final rtcConfig = await _loadRtcConfig();
-    final localStream = await _openMicrophoneStream();
+    final media = await _openCallMediaStream(
+      wantVideo: isVideoCall && initialCameraOn,
+      frontCamera: frontCamera,
+      videoQuality: videoQuality,
+    );
+    final localStream = media.stream;
+    final cameraActuallyOn = isVideoCall && initialCameraOn && media.cameraActive;
+
+    final localRenderer = RTCVideoRenderer();
+    await localRenderer.initialize();
+    if (cameraActuallyOn) {
+      localRenderer.srcObject = localStream;
+    }
+
     final remoteRenderer = RTCVideoRenderer();
     await remoteRenderer.initialize();
 
@@ -360,12 +561,28 @@ class VoiceCallRepository {
     final activeCall = ActiveVoiceCall._(
       callId: callRef.id,
       myUid: callerUid,
+      isCaller: true,
+      isVideoCall: isVideoCall,
       callRef: callRef,
       localStream: localStream,
+      localRenderer: localRenderer,
       remoteRenderer: remoteRenderer,
+      initialCameraOn: cameraActuallyOn,
+      initialFrontCamera: frontCamera,
+      videoQuality: videoQuality,
       initialStatus: 'Ringing $calleeName…',
       onEndRemote: () => updateCallStatus(callRef.id, 'ended'),
       onRestoreAudio: () => _configureAndroidAudio(enabled: false),
+      onRequestCameraPermission: requestCameraPermission,
+      onUpdateMediaState: ({cameraOn, micMuted, callType, quality}) =>
+          updateCallMediaState(
+        callId: callRef.id,
+        isCaller: true,
+        cameraOn: cameraOn,
+        micMuted: micMuted,
+        callType: callType,
+        videoQuality: quality,
+      ),
       onSetSpeaker: (speaker) async {
         try {
           await Helper.setSpeakerphoneOn(speaker);
@@ -382,6 +599,16 @@ class VoiceCallRepository {
 
     for (final track in localStream.getAudioTracks()) {
       await pc.addTrack(track, localStream);
+    }
+
+    // Reserve a video transceiver without attaching the caller's video track yet,
+    // guaranteeing zero video frames are transmitted before the recipient answers!
+    if (isVideoCall) {
+      final transceiver = await pc.addTransceiver(
+        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv),
+      );
+      activeCall._videoSender = transceiver.sender;
     }
 
     bool callDocCreated = false;
@@ -409,7 +636,7 @@ class VoiceCallRepository {
 
     final offer = await pc.createOffer({
       'offerToReceiveAudio': true,
-      'offerToReceiveVideo': false,
+      'offerToReceiveVideo': isVideoCall,
     });
     await pc.setLocalDescription(offer);
 
@@ -421,6 +648,13 @@ class VoiceCallRepository {
       'calleeName': calleeName,
       if (roomId != null && roomId.isNotEmpty) 'roomId': roomId,
       'status': 'ringing',
+      'callType': isVideoCall ? 'video' : 'voice',
+      'callerCameraOn': cameraActuallyOn,
+      'calleeCameraOn': isVideoCall,
+      'callerMicMuted': false,
+      'calleeMicMuted': false,
+      'videoUpgradeState': 'none',
+      'videoQuality': videoQuality,
       'offer': {'sdp': offer.sdp, 'type': offer.type},
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
@@ -445,6 +679,8 @@ class VoiceCallRepository {
         if (!remoteSet && answer is Map) {
           remoteSet = true;
           final map = Map<String, dynamic>.from(answer);
+          // Recipient accepted! Now safely attach caller's video track if camera is ON.
+          await activeCall._attachLocalVideoOnAccept();
           activeCall._onPeerAnswered();
           try {
             await pc.setRemoteDescription(
@@ -463,6 +699,7 @@ class VoiceCallRepository {
             await activeCall.switchToFullDuplexRelay();
           }
         }
+        await activeCall._handleRenegotiationSnapshot(data);
       }),
     );
 
@@ -493,16 +730,35 @@ class VoiceCallRepository {
     return activeCall;
   }
 
-  /// Answers an incoming hands-free real-time voice call.
-  Future<ActiveVoiceCall> answerVoiceCall(VoiceCallSession session) async {
+  /// Answers an incoming hands-free real-time 1-on-1 voice or video call.
+  Future<ActiveVoiceCall> answerVoiceCall(
+    VoiceCallSession session, {
+    bool initialCameraOn = true,
+    bool frontCamera = true,
+    String videoQuality = 'auto',
+  }) async {
     final offer = session.offer;
     if (offer == null) {
       throw Exception('Call offer is no longer available.');
     }
 
     final myUid = currentUid;
+    final isVideo = session.isVideoCall;
     final rtcConfig = await _loadRtcConfig();
-    final localStream = await _openMicrophoneStream();
+    final media = await _openCallMediaStream(
+      wantVideo: isVideo && initialCameraOn,
+      frontCamera: frontCamera,
+      videoQuality: videoQuality,
+    );
+    final localStream = media.stream;
+    final cameraActuallyOn = isVideo && initialCameraOn && media.cameraActive;
+
+    final localRenderer = RTCVideoRenderer();
+    await localRenderer.initialize();
+    if (cameraActuallyOn) {
+      localRenderer.srcObject = localStream;
+    }
+
     final remoteRenderer = RTCVideoRenderer();
     await remoteRenderer.initialize();
 
@@ -513,12 +769,28 @@ class VoiceCallRepository {
     final activeCall = ActiveVoiceCall._(
       callId: session.callId,
       myUid: myUid,
+      isCaller: false,
+      isVideoCall: isVideo,
       callRef: callRef,
       localStream: localStream,
+      localRenderer: localRenderer,
       remoteRenderer: remoteRenderer,
-      initialStatus: 'Connecting audio…',
+      initialCameraOn: cameraActuallyOn,
+      initialFrontCamera: frontCamera,
+      videoQuality: videoQuality,
+      initialStatus: isVideo ? 'Connecting video…' : 'Connecting audio…',
       onEndRemote: () => updateCallStatus(session.callId, 'ended'),
       onRestoreAudio: () => _configureAndroidAudio(enabled: false),
+      onRequestCameraPermission: requestCameraPermission,
+      onUpdateMediaState: ({cameraOn, micMuted, callType, quality}) =>
+          updateCallMediaState(
+        callId: session.callId,
+        isCaller: false,
+        cameraOn: cameraOn,
+        micMuted: micMuted,
+        callType: callType,
+        videoQuality: quality,
+      ),
       onSetSpeaker: (speaker) async {
         try {
           await Helper.setSpeakerphoneOn(speaker);
@@ -535,6 +807,18 @@ class VoiceCallRepository {
 
     for (final track in localStream.getAudioTracks()) {
       await pc.addTrack(track, localStream);
+    }
+    if (isVideo) {
+      final videoTracks = localStream.getVideoTracks();
+      if (cameraActuallyOn && videoTracks.isNotEmpty) {
+        activeCall._videoSender = await pc.addTrack(videoTracks.first, localStream);
+      } else {
+        final transceiver = await pc.addTransceiver(
+          kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+          init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv),
+        );
+        activeCall._videoSender = transceiver.sender;
+      }
     }
 
     bool answerPublished = false;
@@ -568,17 +852,20 @@ class VoiceCallRepository {
     );
     final answer = await pc.createAnswer({
       'offerToReceiveAudio': true,
-      'offerToReceiveVideo': false,
+      'offerToReceiveVideo': isVideo,
     });
     await pc.setLocalDescription(answer);
 
     await callRef.update({
       'status': 'active',
+      'calleeCameraOn': cameraActuallyOn,
+      'calleeMicMuted': false,
       'answer': {'sdp': answer.sdp, 'type': answer.type},
       'updatedAt': FieldValue.serverTimestamp(),
     });
 
     activeCall._onPeerAnswered();
+    await activeCall.applyVideoQuality(videoQuality);
 
     answerPublished = true;
     final toFlush = List<Map<String, dynamic>>.from(pendingLocalCandidates);
@@ -586,6 +873,14 @@ class VoiceCallRepository {
     for (final payload in toFlush) {
       await writeLocalCandidate(payload);
     }
+
+    activeCall._addSub(
+      callRef.snapshots().listen((snap) async {
+        final data = snap.data();
+        if (data == null) return;
+        await activeCall._handleRenegotiationSnapshot(data);
+      }),
+    );
 
     final seenOfferCandidateIds = <String>{};
     activeCall._addSub(
@@ -792,42 +1087,74 @@ class VoiceCallRepository {
   }
 }
 
-/// Active hands-free real-time voice call handle (P2P WebRTC + automatic
-/// native Full-Duplex Hands-Free Relay with zero buttons to press).
+/// Active hands-free real-time voice/video call handle (P2P WebRTC + automatic
+/// native Full-Duplex Hands-Free audio fallback when carrier CGNAT blocks P2P).
 class ActiveVoiceCall {
   ActiveVoiceCall._({
     required this.callId,
     required this.myUid,
+    required this.isCaller,
+    required this.isVideoCall,
     required this.callRef,
     required this.localStream,
+    required this.localRenderer,
     required this.remoteRenderer,
+    required bool initialCameraOn,
+    required bool initialFrontCamera,
+    required String videoQuality,
     required String initialStatus,
     required this.onEndRemote,
     required this.onRestoreAudio,
+    required this.onRequestCameraPermission,
+    required this.onUpdateMediaState,
     required this.onSetSpeaker,
-  })  : audioState = ValueNotifier<String>(initialStatus),
+  })  : _videoQuality = videoQuality,
+        audioState = ValueNotifier<String>(initialStatus),
         transportMode = ValueNotifier<VoiceTransportMode>(
           VoiceTransportMode.connecting,
         ),
         mySpeaking = ValueNotifier<bool>(false),
-        peerSpeaking = ValueNotifier<bool>(false);
+        peerSpeaking = ValueNotifier<bool>(false),
+        localCameraOn = ValueNotifier<bool>(initialCameraOn),
+        remoteHasVideo = ValueNotifier<bool>(false),
+        isFrontCamera = ValueNotifier<bool>(initialFrontCamera),
+        videoFallbackAudioOnly = ValueNotifier<bool>(false);
 
   static const MethodChannel _audioChannel = MethodChannel('melow/audio_call');
 
   final String callId;
   final String myUid;
+  final bool isCaller;
+  bool isVideoCall;
   final DocumentReference<Map<String, dynamic>> callRef;
   MediaStream? localStream;
+  final RTCVideoRenderer localRenderer;
   final RTCVideoRenderer remoteRenderer;
   final ValueNotifier<String> audioState;
   final ValueNotifier<VoiceTransportMode> transportMode;
   final ValueNotifier<bool> mySpeaking;
   final ValueNotifier<bool> peerSpeaking;
+  final ValueNotifier<bool> localCameraOn;
+  final ValueNotifier<bool> remoteHasVideo;
+  final ValueNotifier<bool> isFrontCamera;
+  final ValueNotifier<bool> videoFallbackAudioOnly;
   final Future<void> Function() onEndRemote;
   final Future<void> Function() onRestoreAudio;
+  final Future<bool> Function() onRequestCameraPermission;
+  final Future<void> Function({
+    bool? cameraOn,
+    bool? micMuted,
+    String? callType,
+    String? quality,
+  }) onUpdateMediaState;
   final Future<void> Function(bool speaker) onSetSpeaker;
 
   RTCPeerConnection? _pc;
+  RTCRtpSender? _videoSender;
+  String _videoQuality;
+  String? _lastAppliedRenegOfferSdp;
+  String? _lastAppliedRenegAnswerSdp;
+  String? _myPublishedRenegOfferSdp;
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _iceFallbackTimer;
   Timer? _peerSpeakingTimer;
@@ -842,8 +1169,246 @@ class ActiveVoiceCall {
   bool get muted => _muted;
   bool get speakerOn => _speakerOn;
   bool get everConnected => _everConnected;
+  String get videoQuality => _videoQuality;
 
   void _addSub(StreamSubscription<dynamic> sub) => _subs.add(sub);
+
+  /// Attaches caller's local video track ONLY once the recipient accepts the call.
+  Future<void> _attachLocalVideoOnAccept() async {
+    if (_disposed || !isVideoCall) return;
+    if (!localCameraOn.value) return;
+    final sender = _videoSender;
+    final videoTracks = localStream?.getVideoTracks() ?? const [];
+    if (sender != null && videoTracks.isNotEmpty) {
+      try {
+        await sender.replaceTrack(videoTracks.first);
+        await applyVideoQuality(_videoQuality);
+      } catch (_) {}
+    }
+  }
+
+  /// Toggles the local camera ON or OFF cleanly without dropping audio.
+  Future<bool> setCameraEnabled(bool enabled) async {
+    if (_disposed) return false;
+    if (!enabled) {
+      final stream = localStream;
+      if (stream != null) {
+        for (final t in List<MediaStreamTrack>.from(stream.getVideoTracks())) {
+          t.enabled = false;
+          try {
+            await t.stop();
+            await stream.removeTrack(t);
+          } catch (_) {}
+        }
+      }
+      localRenderer.srcObject = null;
+      try {
+        await _videoSender?.replaceTrack(null);
+      } catch (_) {}
+      localCameraOn.value = false;
+      await onUpdateMediaState(cameraOn: false);
+      return false;
+    }
+
+    // Turning camera ON
+    final granted = await onRequestCameraPermission();
+    if (!granted || _disposed) {
+      localCameraOn.value = false;
+      videoFallbackAudioOnly.value = true;
+      await onUpdateMediaState(cameraOn: false);
+      return false;
+    }
+
+    try {
+      final videoOnly = await navigator.mediaDevices.getUserMedia({
+        'audio': false,
+        'video': VoiceCallRepository._videoConstraintsFor(
+          _videoQuality,
+          isFrontCamera.value,
+        ),
+      });
+      final newTrack = videoOnly.getVideoTracks().firstOrNull;
+      if (newTrack == null || _disposed) {
+        await videoOnly.dispose();
+        return false;
+      }
+
+      final stream = localStream;
+      if (stream != null) {
+        for (final old in List<MediaStreamTrack>.from(stream.getVideoTracks())) {
+          try {
+            await old.stop();
+            await stream.removeTrack(old);
+          } catch (_) {}
+        }
+        await stream.addTrack(newTrack);
+        localRenderer.srcObject = stream;
+      } else {
+        localStream = videoOnly;
+        localRenderer.srcObject = videoOnly;
+      }
+
+      if (_videoSender != null && _pc != null) {
+        await _videoSender!.replaceTrack(newTrack);
+        await applyVideoQuality(_videoQuality);
+      } else if (_pc != null) {
+        _videoSender = await _pc!.addTrack(newTrack, localStream!);
+        await _publishRenegotiationOffer();
+      }
+
+      localCameraOn.value = true;
+      videoFallbackAudioOnly.value = false;
+      await onUpdateMediaState(cameraOn: true);
+      return true;
+    } catch (_) {
+      localCameraOn.value = false;
+      videoFallbackAudioOnly.value = true;
+      await onUpdateMediaState(cameraOn: false);
+      return false;
+    }
+  }
+
+  /// Switches between front and rear camera live during a video call.
+  Future<void> switchCamera() async {
+    if (_disposed || !localCameraOn.value) return;
+    final videoTracks = localStream?.getVideoTracks() ?? const [];
+    if (videoTracks.isEmpty) return;
+    try {
+      await Helper.switchCamera(videoTracks.first);
+      isFrontCamera.value = !isFrontCamera.value;
+    } catch (_) {
+      // Fallback: reopen camera with toggled facingMode
+      isFrontCamera.value = !isFrontCamera.value;
+      await setCameraEnabled(false);
+      await setCameraEnabled(true);
+    }
+  }
+
+  /// Applies adaptive video quality bitrate limits (`data_saver`, `auto`, `high`).
+  Future<void> applyVideoQuality(String quality) async {
+    _videoQuality = quality;
+    final sender = _videoSender;
+    if (sender == null || _disposed) return;
+    final int maxBitrate;
+    switch (quality) {
+      case 'data_saver':
+      case 'low':
+        maxBitrate = 250000;
+        break;
+      case 'high':
+        maxBitrate = 1500000;
+        break;
+      default:
+        maxBitrate = 650000;
+        break;
+    }
+    try {
+      final params = sender.parameters;
+      if (params.encodings != null && params.encodings!.isNotEmpty) {
+        for (final enc in params.encodings!) {
+          enc.maxBitrate = maxBitrate;
+        }
+        await sender.setParameters(params);
+      }
+    } catch (_) {}
+  }
+
+  /// Upgrades an active voice call to video in-place (reuses the same callId & peer connection).
+  Future<bool> upgradeToVideo({
+    required bool enableMyCamera,
+    required bool frontCamera,
+    required String quality,
+  }) async {
+    if (_disposed) return false;
+    isVideoCall = true;
+    isFrontCamera.value = frontCamera;
+    _videoQuality = quality;
+
+    if (_pc == null ||
+        transportMode.value == VoiceTransportMode.fullDuplexRelay) {
+      videoFallbackAudioOnly.value = true;
+      localCameraOn.value = false;
+      await onUpdateMediaState(callType: 'video', cameraOn: false);
+      return false;
+    }
+
+    if (enableMyCamera) {
+      final ok = await setCameraEnabled(true);
+      await onUpdateMediaState(callType: 'video', cameraOn: ok);
+      return ok;
+    } else {
+      await onUpdateMediaState(callType: 'video', cameraOn: false);
+      return true;
+    }
+  }
+
+  /// Switches back from video to voice-only cleanly while keeping audio live.
+  Future<void> downgradeToVoiceOnly() async {
+    if (_disposed) return;
+    await setCameraEnabled(false);
+    isVideoCall = false;
+    await onUpdateMediaState(callType: 'voice', cameraOn: false);
+  }
+
+  Future<void> _publishRenegotiationOffer() async {
+    final pc = _pc;
+    if (pc == null || _disposed) return;
+    try {
+      final offer = await pc.createOffer({
+        'offerToReceiveAudio': true,
+        'offerToReceiveVideo': true,
+      });
+      await pc.setLocalDescription(offer);
+      _myPublishedRenegOfferSdp = offer.sdp;
+      await callRef.update({
+        'renegotiationOffer': {'sdp': offer.sdp, 'type': offer.type},
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _handleRenegotiationSnapshot(Map<String, dynamic> data) async {
+    final pc = _pc;
+    if (pc == null || _disposed) return;
+
+    final renegOffer = data['renegotiationOffer'];
+    if (renegOffer is Map) {
+      final sdp = renegOffer['sdp'] as String?;
+      final type = renegOffer['type'] as String?;
+      if (sdp != null &&
+          sdp.isNotEmpty &&
+          sdp != _myPublishedRenegOfferSdp &&
+          sdp != _lastAppliedRenegOfferSdp) {
+        _lastAppliedRenegOfferSdp = sdp;
+        try {
+          await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
+          final ans = await pc.createAnswer({
+            'offerToReceiveAudio': true,
+            'offerToReceiveVideo': true,
+          });
+          await pc.setLocalDescription(ans);
+          await callRef.update({
+            'renegotiationAnswer': {'sdp': ans.sdp, 'type': ans.type},
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } catch (_) {}
+      }
+    }
+
+    final renegAns = data['renegotiationAnswer'];
+    if (renegAns is Map && _myPublishedRenegOfferSdp != null) {
+      final sdp = renegAns['sdp'] as String?;
+      final type = renegAns['type'] as String?;
+      if (sdp != null &&
+          sdp.isNotEmpty &&
+          sdp != _lastAppliedRenegAnswerSdp) {
+        _lastAppliedRenegAnswerSdp = sdp;
+        try {
+          await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
+        } catch (_) {}
+      }
+    }
+  }
 
   void _attachPeerConnection(RTCPeerConnection pc) {
     _pc = pc;
@@ -856,6 +1421,9 @@ class ActiveVoiceCall {
         try {
           await Helper.setVolume(1.0, event.track);
         } catch (_) {}
+      } else if (event.track.kind == 'video') {
+        event.track.enabled = true;
+        if (!_disposed) remoteHasVideo.value = true;
       }
     };
 
@@ -866,6 +1434,9 @@ class ActiveVoiceCall {
         try {
           await Helper.setVolume(1.0, track);
         } catch (_) {}
+      }
+      if (stream.getVideoTracks().isNotEmpty && !_disposed) {
+        remoteHasVideo.value = true;
       }
     };
 
@@ -912,15 +1483,15 @@ class ActiveVoiceCall {
     audioState.value = 'Connected';
   }
 
-  /// 4-second watchdog after peer answers: if carrier CGNAT prevents direct
-  /// P2P WebRTC, silently upgrades to hands-free Full-Duplex Voice Streaming!
+  /// 4-second watchdog after peer answers (7s for video calls): if carrier CGNAT
+  /// prevents direct P2P WebRTC, silently switches to hands-free Full-Duplex Voice Relay!
   void _onPeerAnswered() {
     if (_disposed) return;
     if (transportMode.value == VoiceTransportMode.connecting) {
-      audioState.value = 'Connecting audio…';
+      audioState.value = isVideoCall ? 'Connecting video…' : 'Connecting audio…';
     }
     _iceFallbackTimer?.cancel();
-    _iceFallbackTimer = Timer(const Duration(seconds: 4), () {
+    _iceFallbackTimer = Timer(Duration(seconds: isVideoCall ? 7 : 4), () {
       if (!_disposed && transportMode.value == VoiceTransportMode.connecting) {
         switchToFullDuplexRelay();
       }
@@ -928,7 +1499,7 @@ class ActiveVoiceCall {
   }
 
   /// Seamlessly switches to hands-free Full-Duplex real-time audio streaming
-  /// (works on every mobile carrier with zero buttons to press).
+  /// (works on every mobile carrier with zero buttons to press; falls back to audio-only for video).
   Future<void> switchToFullDuplexRelay() async {
     if (_disposed ||
         _switchingToRelay ||
@@ -939,8 +1510,16 @@ class ActiveVoiceCall {
     _iceFallbackTimer?.cancel();
     _everConnected = true;
 
-    // Release WebRTC mic stream so Android AudioRecord + Hardware AEC gets clean mic access.
+    if (isVideoCall) {
+      videoFallbackAudioOnly.value = true;
+      localCameraOn.value = false;
+      remoteHasVideo.value = false;
+    }
+
+    // Release WebRTC mic & camera stream so Android AudioRecord + Hardware AEC gets clean mic access.
     try {
+      localRenderer.srcObject = null;
+      remoteRenderer.srcObject = null;
       final stream = localStream;
       localStream = null;
       if (stream != null) {
@@ -949,6 +1528,7 @@ class ActiveVoiceCall {
         }
         await stream.dispose();
       }
+      _videoSender = null;
       await _pc?.close();
       _pc = null;
     } catch (_) {}
@@ -1056,6 +1636,7 @@ class ActiveVoiceCall {
           .invokeMethod('setFullDuplexMuted', {'muted': value})
           .catchError((_) {});
     }
+    onUpdateMediaState(micMuted: value);
   }
 
   Future<void> setSpeakerphone(bool value) async {
@@ -1080,6 +1661,10 @@ class ActiveVoiceCall {
     }
     await onRestoreAudio();
     try {
+      localRenderer.srcObject = null;
+      await localRenderer.dispose();
+    } catch (_) {}
+    try {
       remoteRenderer.srcObject = null;
       await remoteRenderer.dispose();
     } catch (_) {}
@@ -1092,6 +1677,7 @@ class ActiveVoiceCall {
         }
         await stream.dispose();
       }
+      _videoSender = null;
       await _pc?.close();
       _pc = null;
     } catch (_) {}
@@ -1099,6 +1685,10 @@ class ActiveVoiceCall {
     transportMode.dispose();
     mySpeaking.dispose();
     peerSpeaking.dispose();
+    localCameraOn.dispose();
+    remoteHasVideo.dispose();
+    isFrontCamera.dispose();
+    videoFallbackAudioOnly.dispose();
   }
 }
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:melow_tic_tac_toe/core/services/preferences_controller.dart';
 import 'package:melow_tic_tac_toe/domain/game_engine.dart';
 import 'package:melow_tic_tac_toe/domain/models/game_room.dart';
 import 'package:melow_tic_tac_toe/domain/models/social_models.dart';
@@ -363,14 +364,112 @@ void main() {
     expect(summary.visibleLastMessageFor('u2'), 'Hello there');
   });
 
-  testWidgets('AboutScreen shows v4.0.0 branding and Melow Labs credit', (
+  test('VoiceCallSession supports video call metadata, camera/mic states, busy status & upgrade state', () {
+    const videoSession = VoiceCallSession(
+      callId: 'vcall_1',
+      callerUid: 'u1',
+      calleeUid: 'u2',
+      callerName: 'Alice',
+      callerAvatar: 'fox',
+      calleeName: 'Bob',
+      calleeAvatar: 'panda',
+      status: 'active',
+      callType: 'video',
+      callerCameraOn: true,
+      calleeCameraOn: false,
+      callerMicMuted: false,
+      calleeMicMuted: true,
+      videoUpgradeState: 'accepted',
+      videoUpgradeRequesterUid: 'u1',
+      videoQuality: 'high',
+    );
+    expect(videoSession.isVideoCall, isTrue);
+    expect(videoSession.isActive, isTrue);
+    expect(videoSession.isTerminal, isFalse);
+    expect(videoSession.peerCameraOnFor('u1'), isFalse);
+    expect(videoSession.peerCameraOnFor('u2'), isTrue);
+    expect(videoSession.peerMicMutedFor('u1'), isTrue);
+    expect(videoSession.peerMicMutedFor('u2'), isFalse);
+    expect(videoSession.videoQuality, 'high');
+
+    const busySession = VoiceCallSession(
+      callId: 'vcall_2',
+      callerUid: 'u1',
+      calleeUid: 'u2',
+      callerName: 'Alice',
+      callerAvatar: 'fox',
+      calleeName: 'Bob',
+      status: 'busy',
+      callType: 'video',
+    );
+    expect(busySession.isTerminal, isTrue);
+    expect(busySession.isActive, isFalse);
+  });
+
+  test('DirectChatMessage detects both voice and video call log summaries', () {
+    const voiceLog = DirectChatMessage(
+      id: 'm_voice',
+      senderUid: 'u1',
+      senderName: 'Alice',
+      text: '📞 Voice call • 02:15',
+      msgType: 'call',
+    );
+    const videoLog = DirectChatMessage(
+      id: 'm_video',
+      senderUid: 'u1',
+      senderName: 'Alice',
+      text: '📹 Video call • 04:30',
+      msgType: 'text',
+    );
+    expect(voiceLog.isCallLog, isTrue);
+    expect(videoLog.isCallLog, isTrue);
+  });
+
+  test('PreferencesController persists and resolves v4.1.0 video call settings', () async {
+    final prefs = PreferencesController();
+    expect(prefs.defaultFrontCamera, isTrue);
+    expect(prefs.preferredVideoQuality, 'auto');
+    expect(prefs.joinVideoCameraOff, isFalse);
+    expect(prefs.pipEnabled, isTrue);
+    expect(prefs.mobileDataSaver, isFalse);
+    expect(prefs.whoCanVideoCallMe, 'friends');
+    expect(prefs.effectiveVideoQuality, 'auto');
+
+    await prefs.setDefaultFrontCamera(false);
+    await prefs.setPreferredVideoQuality('high');
+    await prefs.setJoinVideoCameraOff(true);
+    await prefs.setPipEnabled(false);
+    await prefs.setWhoCanVideoCallMe('nobody');
+    expect(prefs.defaultFrontCamera, isFalse);
+    expect(prefs.preferredVideoQuality, 'high');
+    expect(prefs.effectiveVideoQuality, 'high');
+    expect(prefs.joinVideoCameraOff, isTrue);
+    expect(prefs.pipEnabled, isFalse);
+    expect(prefs.whoCanVideoCallMe, 'nobody');
+
+    // Mobile Data Saver overrides effectiveVideoQuality to data_saver
+    await prefs.setMobileDataSaver(true);
+    expect(prefs.effectiveVideoQuality, 'data_saver');
+
+    final map = prefs.toMap();
+    final hydrated = PreferencesController();
+    hydrated.applyCloudPreferences(map);
+    expect(hydrated.defaultFrontCamera, isFalse);
+    expect(hydrated.preferredVideoQuality, 'high');
+    expect(hydrated.joinVideoCameraOff, isTrue);
+    expect(hydrated.pipEnabled, isFalse);
+    expect(hydrated.mobileDataSaver, isTrue);
+    expect(hydrated.whoCanVideoCallMe, 'nobody');
+  });
+
+  testWidgets('AboutScreen shows v4.1.0 branding and Melow Labs credit', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
       MaterialApp(theme: AppTheme.dark(), home: const AboutScreen()),
     );
     expect(find.text('Melow Tic Tac Toe'), findsOneWidget);
-    expect(find.text('Version 4.0.0 (Build 23)'), findsOneWidget);
+    expect(find.text('Version 4.1.0 (Build 24)'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Developed at Melow Labs'),
       200,

@@ -5,9 +5,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.util.Rational
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -45,6 +48,7 @@ class MainActivity : FlutterActivity() {
         private const val NOTIF_CHANNEL = "melow/notifications"
         private const val REQ_RECORD_AUDIO = 4091
         private const val REQ_POST_NOTIFICATIONS = 4092
+        private const val REQ_CAMERA = 4093
         private const val SAMPLE_RATE = 8000
         private const val FRAME_SAMPLES = 160 // 20ms at 8kHz
         private const val PACKET_FRAMES = 16 // 320ms per transmitted speech packet
@@ -76,6 +80,9 @@ class MainActivity : FlutterActivity() {
     private var pendingNavEvent: Map<String, String?>? = null
     private var pendingMicResult: MethodChannel.Result? = null
     private var pendingNotifResult: MethodChannel.Result? = null
+    private var pendingCameraResult: MethodChannel.Result? = null
+    private var isVideoCallActiveForPip: Boolean = false
+    private var pipEnabledForCall: Boolean = true
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Voice note (press-to-record / tap-to-record) state
@@ -162,13 +169,15 @@ class MainActivity : FlutterActivity() {
                         val isGroupCall = call.argument<Boolean>("isGroupCall") ?: false
                         val groupName = call.argument<String>("groupName")
                         val groupId = call.argument<String>("groupId")
+                        val isVideoCall = call.argument<Boolean>("isVideoCall") ?: false
                         MelowNotificationHelper.showCallNotification(
                             this,
                             callId,
                             callerName,
                             isGroupCall,
                             groupName,
-                            groupId
+                            groupId,
+                            isVideoCall
                         )
                         result.success(true)
                     }
@@ -181,6 +190,8 @@ class MainActivity : FlutterActivity() {
                             ?: System.currentTimeMillis()
                         val isGroupCall = call.argument<Boolean>("isGroupCall") ?: false
                         val groupId = call.argument<String>("groupId")
+                        val isVideoCall = call.argument<Boolean>("isVideoCall") ?: false
+                        val isCameraOff = call.argument<Boolean>("isCameraOff") ?: false
                         MelowNotificationHelper.showOngoingCallNotification(
                             this,
                             callId,
@@ -188,7 +199,9 @@ class MainActivity : FlutterActivity() {
                             isMuted,
                             connectedAtMs,
                             isGroupCall,
-                            groupId
+                            groupId,
+                            isVideoCall,
+                            isCameraOff
                         )
                         result.success(true)
                     }
@@ -260,6 +273,40 @@ class MainActivity : FlutterActivity() {
                             REQ_RECORD_AUDIO
                         )
                     }
+                }
+
+                "requestCameraPermission" -> {
+                    if (ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        result.success(true)
+                    } else {
+                        pendingCameraResult?.success(false)
+                        pendingCameraResult = result
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(Manifest.permission.CAMERA),
+                            REQ_CAMERA
+                        )
+                    }
+                }
+
+                "isPictureInPictureSupported" -> {
+                    val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                    result.success(supported)
+                }
+
+                "setVideoCallPipState" -> {
+                    isVideoCallActiveForPip = call.argument<Boolean>("active") ?: false
+                    pipEnabledForCall = call.argument<Boolean>("enabled") ?: true
+                    result.success(true)
+                }
+
+                "enterPictureInPictureMode" -> {
+                    result.success(tryEnterPipMode())
                 }
 
                 "setCommunicationAudio" -> {
@@ -736,6 +783,7 @@ class MainActivity : FlutterActivity() {
             val ev = mapOf(
                 "action" to navAction,
                 "callId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALL_ID),
+                "callType" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALL_TYPE),
                 "chatId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CHAT_ID),
                 "friendUid" to intent.getStringExtra(MelowNotificationHelper.EXTRA_FRIEND_UID),
                 "friendName" to intent.getStringExtra(MelowNotificationHelper.EXTRA_FRIEND_NAME),
@@ -746,6 +794,36 @@ class MainActivity : FlutterActivity() {
             mainHandler.post {
                 notifChannel?.invokeMethod("onNotificationNavigation", ev)
             }
+        }
+    }
+
+    private fun tryEnterPipMode(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        return try {
+            val builder = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(9, 16))
+            enterPictureInPictureMode(builder.build())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (isVideoCallActiveForPip && pipEnabledForCall) {
+            tryEnterPipMode()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        mainHandler.post {
+            notifChannel?.invokeMethod("onPipModeChanged", isInPictureInPictureMode)
         }
     }
 
@@ -1019,6 +1097,11 @@ class MainActivity : FlutterActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             pendingNotifResult?.success(granted)
             pendingNotifResult = null
+        } else if (requestCode == REQ_CAMERA) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingCameraResult?.success(granted)
+            pendingCameraResult = null
         }
     }
 }

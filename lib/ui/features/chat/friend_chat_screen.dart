@@ -13,6 +13,7 @@ import '../../../domain/models/social_models.dart';
 import '../../core/app_theme.dart';
 import '../../core/widgets/emoji_picker_grid.dart';
 import '../../core/widgets/live_user_avatar.dart';
+import 'video_call_screen.dart';
 import 'voice_call_screen.dart';
 
 /// Dedicated WhatsApp-Style 1-on-1 Friend Chat Screen (Part B.12 – B.22):
@@ -408,6 +409,22 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => VoiceCallScreen.outgoing(
+          services: widget.services,
+          calleeUid: widget.friendUid,
+          calleeName: widget.friendName,
+          calleeAvatar: widget.friendAvatar,
+          callerName: _myName,
+          callerAvatar: _myAvatar,
+        ),
+      ),
+    );
+  }
+
+  void _startVideoCall() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => VideoCallScreen.outgoing(
           services: widget.services,
           calleeUid: widget.friendUid,
           calleeName: widget.friendName,
@@ -899,6 +916,12 @@ class _FriendChatScreenState extends State<FriendChatScreen> {
               });
             },
           ),
+          IconButton.filledTonal(
+            tooltip: 'Start Video Call',
+            icon: const Icon(Icons.videocam_rounded),
+            onPressed: _startVideoCall,
+          ),
+          const SizedBox(width: 4),
           IconButton.filledTonal(
             tooltip: 'Start Voice Call',
             icon: const Icon(Icons.call_rounded),

@@ -8,6 +8,7 @@ import '../../../domain/models/social_models.dart';
 import '../../core/app_theme.dart';
 import '../../core/widgets/live_user_avatar.dart';
 import 'friend_chat_screen.dart';
+import 'video_call_screen.dart';
 
 /// WhatsApp-Style Real-Time Voice Call Screen (Part A.3 – A.9).
 /// Driven by the centralized `CallController`:
@@ -118,6 +119,17 @@ class _VoiceCallScreenState extends State<VoiceCallScreen> {
     if (!_ctrl.hasActiveSession && _ctrl.state == CallLifecycleState.idle) {
       _popping = true;
       Navigator.maybePop(context);
+      return;
+    }
+    // If the active voice call upgraded to a video call, seamlessly switch to VideoCallScreen
+    if (_ctrl.hasActiveSession && _ctrl.isVideoCall && !_ctrl.isGroupCall) {
+      _popping = true;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => VideoCallScreen.active(services: widget.services),
+        ),
+      );
     }
   }
 
@@ -488,7 +500,95 @@ class _VoiceCallScreenState extends State<VoiceCallScreen> {
                           ),
                         ],
                         const Spacer(),
-                        // Action Row: Minimize, Mute, Speaker/Bluetooth Output, Open Chat, End Call
+                        // Incoming Video Upgrade Request Consent Banner (never auto-enables camera)
+                        if (_ctrl.hasIncomingVideoUpgradeRequest)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 16),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: AppTheme.darkSurface,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: AppTheme.cyanAccent,
+                                width: 1.4,
+                              ),
+                            ),
+                            child: Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.videocam_rounded,
+                                      color: AppTheme.cyanAccent,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        '$peerName wants to switch to a Video Call',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: Colors.redAccent,
+                                        ),
+                                        onPressed: _ctrl.declineVideoUpgrade,
+                                        child: const Text('Decline'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: Colors.green,
+                                        ),
+                                        onPressed: () => _ctrl.acceptVideoUpgrade(
+                                          enableMyCamera: !widget.services
+                                              .preferences.joinVideoCameraOff,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.videocam_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Accept'),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          )
+                        else if (_ctrl.isWaitingVideoUpgradeApproval)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 14),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Text(
+                              '📹 Waiting for $peerName to accept video upgrade…',
+                              style: const TextStyle(
+                                color: AppTheme.cyanAccent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        // Action Row: Mute, Speaker/Bluetooth Output, Video Upgrade, Open Chat, End Call
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                           children: [
@@ -516,6 +616,17 @@ class _VoiceCallScreenState extends State<VoiceCallScreen> {
                                   : _ctrl.toggleSpeaker,
                               onLongPress: _showAudioOutputPicker,
                             ),
+                            if (isConnected)
+                              _CallControlButton(
+                                icon: Icons.videocam_rounded,
+                                label: _ctrl.isWaitingVideoUpgradeApproval
+                                    ? 'Waiting'
+                                    : 'Video',
+                                active: _ctrl.isWaitingVideoUpgradeApproval,
+                                onTap: _ctrl.isWaitingVideoUpgradeApproval
+                                    ? () {}
+                                    : _ctrl.requestVideoUpgrade,
+                              ),
                             _CallControlButton(
                               icon: Icons.chat_rounded,
                               label: 'Chat',

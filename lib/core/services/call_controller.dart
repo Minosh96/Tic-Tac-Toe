@@ -9,7 +9,7 @@ import '../../domain/models/group_models.dart';
 import '../../domain/models/social_models.dart';
 import 'push_notification_service.dart';
 
-/// Authoritative synchronized call states (Part A.7).
+/// Authoritative synchronized call states (Part A.7 + Video Calling v4.1.0).
 enum CallLifecycleState {
   idle,
   initiated,
@@ -21,20 +21,19 @@ enum CallLifecycleState {
   declined,
   cancelled,
   missed,
+  busy,
   failed,
   ended,
 }
 
-/// Centralized Call Controller (Part A.3 – A.9):
-/// - Owns the active 1-on-1 or 5-person Group voice call session completely independently
-///   of individual UI screens or game rooms.
-/// - Supports minimizing the active call into the global `MinimizedCallBar` across
-///   Home, Single Player, Multiplayer, Group Tournaments, Chats, Calls, Ranks, Profile & Settings.
-/// - Starts the call duration timer ONLY after the voice connection is established (`connected`).
-/// - Sends periodic heartbeats (every 4s) and monitors remote heartbeats + ringing timeout (45s)
-///   + reconnection grace period (14s) so crashed/force-stopped peers never leave orphaned calls.
-/// - Deduplicates `acceptIncomingCall` and tracks terminal call IDs so repeated Accept button taps
-///   or delayed notifications can never revive an ended call or spawn duplicate sessions.
+/// Centralized Call Controller (Voice & 1-to-1 Video Calling):
+/// - Owns the active 1-on-1 voice/video or 5-person Group voice call session
+///   completely independently of individual UI screens or game rooms.
+/// - Supports minimizing active calls into the global `MinimizedCallBar` (and
+///   draggable `FloatingVideoPreview` for video calls) across all screens & games.
+/// - Supports Native Android Picture-in-Picture (PiP) when leaving Melow during a video call.
+/// - Supports live Voice <-> Video upgrade/downgrade within the same call session.
+/// - Starts the call duration timer ONLY after the connection is established (`connected`).
 class CallController extends ChangeNotifier {
   CallController({
     required this.voiceCallRepository,
@@ -43,7 +42,9 @@ class CallController extends ChangeNotifier {
   }) {
     PushNotificationService.setOngoingCallNotificationCallbacks(
       onToggleMute: toggleMute,
+      onToggleCamera: toggleCamera,
       onEndCall: () => endCall(),
+      onPipModeChanged: _onPipModeChanged,
     );
   }
 
@@ -58,6 +59,7 @@ class CallController extends ChangeNotifier {
   CallLifecycleState _state = CallLifecycleState.idle;
   bool _isMinimized = false;
   bool _isGroupCall = false;
+  bool _isVideoCall = false;
   bool _isOutgoing = false;
   String? _callId;
   String? _groupId;
@@ -69,6 +71,16 @@ class CallController extends ChangeNotifier {
   String? _roomId;
 
   bool _muted = false;
+  bool _cameraOn = false;
+  bool _remoteCameraOn = false;
+  bool _remoteMicMuted = false;
+  bool _isFrontCamera = true;
+  String _videoQuality = 'auto';
+  String _videoUpgradeState = 'none'; // 'none' | 'requested' | 'accepted' | 'declined'
+  String? _videoUpgradeRequesterUid;
+  bool _isInPipMode = false;
+  bool _pipEnabled = true;
+  bool _videoFallbackAudioOnly = false;
   bool _speakerOn = true;
   String _audioRoute = 'speaker'; // 'speaker' | 'earpiece' | 'bluetooth'
   List<String> _availableRoutes = const ['speaker', 'earpiece'];
@@ -97,12 +109,14 @@ class CallController extends ChangeNotifier {
       _state != CallLifecycleState.declined &&
       _state != CallLifecycleState.cancelled &&
       _state != CallLifecycleState.missed &&
+      _state != CallLifecycleState.busy &&
       _state != CallLifecycleState.failed;
   bool get isConnected =>
       _state == CallLifecycleState.connected ||
       _state == CallLifecycleState.reconnecting;
   bool get isMinimized => _isMinimized;
   bool get isGroupCall => _isGroupCall;
+  bool get isVideoCall => _isVideoCall;
   bool get isOutgoing => _isOutgoing;
   String? get callId => _callId;
   String? get groupId => _groupId;
@@ -113,6 +127,23 @@ class CallController extends ChangeNotifier {
   String get myAvatar => _myAvatar;
   String? get roomId => _roomId;
   bool get muted => _muted;
+  bool get cameraOn => _cameraOn;
+  bool get remoteCameraOn => _remoteCameraOn;
+  bool get remoteMicMuted => _remoteMicMuted;
+  bool get isFrontCamera => _isFrontCamera;
+  String get videoQuality => _videoQuality;
+  String get videoUpgradeState => _videoUpgradeState;
+  String? get videoUpgradeRequesterUid => _videoUpgradeRequesterUid;
+  bool get hasIncomingVideoUpgradeRequest =>
+      _videoUpgradeState == 'requested' &&
+      _videoUpgradeRequesterUid != null &&
+      _videoUpgradeRequesterUid != _active1on1Call?.myUid;
+  bool get isWaitingVideoUpgradeApproval =>
+      _videoUpgradeState == 'requested' &&
+      _videoUpgradeRequesterUid != null &&
+      _videoUpgradeRequesterUid == _active1on1Call?.myUid;
+  bool get isInPipMode => _isInPipMode;
+  bool get videoFallbackAudioOnly => _videoFallbackAudioOnly;
   bool get speakerOn => _speakerOn;
   String get audioRoute => _audioRoute;
   List<String> get availableRoutes => _availableRoutes;
@@ -131,19 +162,38 @@ class CallController extends ChangeNotifier {
 
   bool isCallIdTerminal(String id) => _terminalCallIds.contains(id);
 
+  void _onPipModeChanged(bool inPip) {
+    _isInPipMode = inPip;
+    notifyListeners();
+  }
+
+  void _syncNativePipState() {
+    voiceCallRepository.setVideoCallPipState(
+      active: _isVideoCall && !_isGroupCall && hasActiveSession && !_isMinimized,
+      enabled: _pipEnabled,
+    );
+  }
+
   void minimizeCall() {
     if (!hasActiveSession) return;
     _isMinimized = true;
+    _syncNativePipState();
     notifyListeners();
   }
 
   void expandCall() {
     if (!hasActiveSession) return;
     _isMinimized = false;
+    _syncNativePipState();
     notifyListeners();
   }
 
-  /// Starts an outgoing 1-on-1 voice call managed centrally.
+  Future<bool> enterPipMode() async {
+    if (!_isVideoCall || !hasActiveSession) return false;
+    return voiceCallRepository.enterPictureInPictureMode();
+  }
+
+  /// Starts an outgoing 1-on-1 voice or video call managed centrally.
   Future<void> startOutgoing1on1Call({
     required String calleeUid,
     required String calleeName,
@@ -152,10 +202,19 @@ class CallController extends ChangeNotifier {
     required String callerAvatar,
     String? roomId,
     bool defaultSpeaker = true,
+    bool isVideoCall = false,
+    bool startWithCameraOn = true,
+    bool frontCamera = true,
+    String videoQuality = 'auto',
+    bool pipEnabled = true,
   }) async {
     if (_acceptInFlight) return;
-    if (hasActiveSession && !_isGroupCall && _peerUid == calleeUid) {
+    if (hasActiveSession &&
+        !_isGroupCall &&
+        _peerUid == calleeUid &&
+        _isVideoCall == isVideoCall) {
       _isMinimized = false;
+      _syncNativePipState();
       notifyListeners();
       return;
     }
@@ -164,6 +223,7 @@ class CallController extends ChangeNotifier {
     }
 
     _isGroupCall = false;
+    _isVideoCall = isVideoCall;
     _isOutgoing = true;
     _isMinimized = false;
     _peerUid = calleeUid;
@@ -173,17 +233,37 @@ class CallController extends ChangeNotifier {
     _myAvatar = callerAvatar;
     _roomId = roomId;
     _muted = false;
-    _speakerOn = defaultSpeaker;
-    _audioRoute = defaultSpeaker ? 'speaker' : 'earpiece';
+    _cameraOn = isVideoCall && startWithCameraOn;
+    _remoteCameraOn = isVideoCall;
+    _remoteMicMuted = false;
+    _isFrontCamera = frontCamera;
+    _videoQuality = videoQuality;
+    _videoUpgradeState = 'none';
+    _videoUpgradeRequesterUid = null;
+    _videoFallbackAudioOnly = false;
+    _pipEnabled = pipEnabled;
+    _speakerOn = isVideoCall ? true : defaultSpeaker;
+    _audioRoute = _speakerOn ? 'speaker' : 'earpiece';
     _elapsedSeconds = 0;
     _connectedAt = null;
     _callLogged = false;
     _connectionQuality = 3;
     _state = CallLifecycleState.initiated;
-    _statusLabel = 'Calling $calleeName…';
+    _statusLabel = isVideoCall ? 'Video calling $calleeName…' : 'Calling $calleeName…';
     notifyListeners();
 
     try {
+      // Prevent simultaneous calls to a user who is already in another active call.
+      final peerBusy = await voiceCallRepository.isUserBusy(calleeUid);
+      if (peerBusy) {
+        _state = CallLifecycleState.busy;
+        _statusLabel = '$calleeName is busy on another call';
+        notifyListeners();
+        await Future<void>.delayed(const Duration(seconds: 2));
+        await _cleanupInternal(notifyRemote: false);
+        return;
+      }
+
       _availableRoutes = await voiceCallRepository.getAvailableAudioRoutes();
       final handle = await voiceCallRepository.startVoiceCall(
         calleeUid: calleeUid,
@@ -191,14 +271,22 @@ class CallController extends ChangeNotifier {
         callerName: callerName,
         callerAvatar: callerAvatar,
         roomId: roomId,
+        isVideoCall: isVideoCall,
+        initialCameraOn: startWithCameraOn,
+        frontCamera: frontCamera,
+        videoQuality: videoQuality,
       );
       _active1on1Call = handle;
       _callId = handle.callId;
+      _cameraOn = handle.localCameraOn.value;
+      _isFrontCamera = handle.isFrontCamera.value;
+      _videoFallbackAudioOnly = handle.videoFallbackAudioOnly.value;
       _state = CallLifecycleState.ringing;
       _statusLabel = 'Ringing $calleeName…';
-      if (!defaultSpeaker) {
+      if (!_speakerOn) {
         await handle.setSpeakerphone(false);
       }
+      _syncNativePipState();
       notifyListeners();
 
       _attach1on1Listeners(handle);
@@ -212,12 +300,45 @@ class CallController extends ChangeNotifier {
     }
   }
 
-  /// Accepts an incoming 1-on-1 voice call with full idempotency and crash protection.
+  /// Convenience wrapper for initiating a 1-on-1 video call.
+  Future<void> startOutgoingVideoCall({
+    required String calleeUid,
+    required String calleeName,
+    required String calleeAvatar,
+    required String callerName,
+    required String callerAvatar,
+    String? roomId,
+    bool startWithCameraOn = true,
+    bool frontCamera = true,
+    String videoQuality = 'auto',
+    bool pipEnabled = true,
+  }) {
+    return startOutgoing1on1Call(
+      calleeUid: calleeUid,
+      calleeName: calleeName,
+      calleeAvatar: calleeAvatar,
+      callerName: callerName,
+      callerAvatar: callerAvatar,
+      roomId: roomId,
+      defaultSpeaker: true,
+      isVideoCall: true,
+      startWithCameraOn: startWithCameraOn,
+      frontCamera: frontCamera,
+      videoQuality: videoQuality,
+      pipEnabled: pipEnabled,
+    );
+  }
+
+  /// Accepts an incoming 1-on-1 voice or video call with full idempotency and crash protection.
   Future<void> acceptIncoming1on1Call({
     required VoiceCallSession session,
     String? myName,
     String? myAvatar,
     bool defaultSpeaker = true,
+    bool startWithCameraOn = true,
+    bool frontCamera = true,
+    String videoQuality = 'auto',
+    bool pipEnabled = true,
   }) async {
     if (_acceptInFlight) return;
     if (_terminalCallIds.contains(session.callId) || session.isTerminal) {
@@ -225,6 +346,7 @@ class CallController extends ChangeNotifier {
     }
     if (hasActiveSession && _callId == session.callId) {
       _isMinimized = false;
+      _syncNativePipState();
       notifyListeners();
       return;
     }
@@ -236,7 +358,9 @@ class CallController extends ChangeNotifier {
         await endCall(notifyRemote: true);
       }
 
+      final isVid = session.isVideoCall;
       _isGroupCall = false;
+      _isVideoCall = isVid;
       _isOutgoing = false;
       _isMinimized = false;
       _callId = session.callId;
@@ -247,23 +371,41 @@ class CallController extends ChangeNotifier {
       _myAvatar = myAvatar ?? session.calleeAvatar;
       _roomId = session.roomId;
       _muted = false;
-      _speakerOn = defaultSpeaker;
-      _audioRoute = defaultSpeaker ? 'speaker' : 'earpiece';
+      _cameraOn = isVid && startWithCameraOn;
+      _remoteCameraOn = session.callerCameraOn;
+      _remoteMicMuted = session.callerMicMuted;
+      _isFrontCamera = frontCamera;
+      _videoQuality = videoQuality;
+      _videoUpgradeState = 'none';
+      _videoUpgradeRequesterUid = null;
+      _videoFallbackAudioOnly = false;
+      _pipEnabled = pipEnabled;
+      _speakerOn = isVid ? true : defaultSpeaker;
+      _audioRoute = _speakerOn ? 'speaker' : 'earpiece';
       _elapsedSeconds = 0;
       _connectedAt = null;
       _callLogged = false;
       _connectionQuality = 3;
       _state = CallLifecycleState.accepted;
-      _statusLabel = 'Connecting audio…';
+      _statusLabel = isVid ? 'Connecting video…' : 'Connecting audio…';
       notifyListeners();
 
       _availableRoutes = await voiceCallRepository.getAvailableAudioRoutes();
-      final handle = await voiceCallRepository.answerVoiceCall(session);
+      final handle = await voiceCallRepository.answerVoiceCall(
+        session,
+        initialCameraOn: startWithCameraOn,
+        frontCamera: frontCamera,
+        videoQuality: videoQuality,
+      );
       _active1on1Call = handle;
+      _cameraOn = handle.localCameraOn.value;
+      _isFrontCamera = handle.isFrontCamera.value;
+      _videoFallbackAudioOnly = handle.videoFallbackAudioOnly.value;
       _state = CallLifecycleState.connecting;
-      if (!defaultSpeaker) {
+      if (!_speakerOn) {
         await handle.setSpeakerphone(false);
       }
+      _syncNativePipState();
       notifyListeners();
 
       _attach1on1Listeners(handle);
@@ -397,6 +539,10 @@ class CallController extends ChangeNotifier {
     handle.audioState.addListener(_on1on1AudioStateChanged);
     handle.transportMode.addListener(_on1on1AudioStateChanged);
     handle.peerSpeaking.addListener(_onPeerSpeakingChanged);
+    handle.localCameraOn.addListener(_on1on1VideoStateChanged);
+    handle.remoteHasVideo.addListener(_on1on1VideoStateChanged);
+    handle.isFrontCamera.addListener(_on1on1VideoStateChanged);
+    handle.videoFallbackAudioOnly.addListener(_on1on1VideoStateChanged);
 
     _callDocSub?.cancel();
     _callDocSub =
@@ -410,6 +556,52 @@ class CallController extends ChangeNotifier {
         return;
       }
 
+      // Synchronize remote participant media states & voice -> video upgrade signaling
+      final nextRemoteCam = session.peerCameraOnFor(handle.myUid);
+      final nextRemoteMic = session.peerMicMutedFor(handle.myUid);
+      final prevUpgradeState = _videoUpgradeState;
+      final nextUpgradeState = session.videoUpgradeState;
+      final nextUpgradeRequester = session.videoUpgradeRequesterUid;
+
+      bool mediaChanged = false;
+      if (nextRemoteCam != _remoteCameraOn) {
+        _remoteCameraOn = nextRemoteCam;
+        mediaChanged = true;
+      }
+      if (nextRemoteMic != _remoteMicMuted) {
+        _remoteMicMuted = nextRemoteMic;
+        mediaChanged = true;
+      }
+      if (nextUpgradeState != _videoUpgradeState ||
+          nextUpgradeRequester != _videoUpgradeRequesterUid) {
+        _videoUpgradeState = nextUpgradeState;
+        _videoUpgradeRequesterUid = nextUpgradeRequester;
+        mediaChanged = true;
+
+        // If we requested a video upgrade and the peer accepted, enable our video track on the same session!
+        if (prevUpgradeState == 'requested' &&
+            nextUpgradeState == 'accepted' &&
+            nextUpgradeRequester == handle.myUid) {
+          _isVideoCall = true;
+          handle.upgradeToVideo(
+            enableMyCamera: true,
+            frontCamera: _isFrontCamera,
+            quality: _videoQuality,
+          );
+          _syncOngoingCallNotification();
+          _syncNativePipState();
+        }
+      }
+      if (session.isVideoCall && !_isVideoCall && nextUpgradeState == 'accepted') {
+        _isVideoCall = true;
+        _syncOngoingCallNotification();
+        _syncNativePipState();
+        mediaChanged = true;
+      }
+      if (mediaChanged) {
+        notifyListeners();
+      }
+
       final peerHb = session.peerHeartbeatFor(handle.myUid);
       if (peerHb != null) {
         _lastPeerActivityAt = DateTime.now();
@@ -421,25 +613,35 @@ class CallController extends ChangeNotifier {
         }
       }
 
+      final typeIcon = _isVideoCall ? '📹' : '📞';
+      final typeWord = _isVideoCall ? 'video call' : 'voice call';
+
       if (session.status == 'declined') {
         _terminateWithReason(
           CallLifecycleState.declined,
           'Call declined',
-          logSummary: '📞 Declined voice call',
+          logSummary: '$typeIcon Declined $typeWord',
+          notifyRemote: false,
+        );
+      } else if (session.status == 'busy') {
+        _terminateWithReason(
+          CallLifecycleState.busy,
+          '$_peerName is busy',
+          logSummary: '$typeIcon Missed $typeWord (busy)',
           notifyRemote: false,
         );
       } else if (session.status == 'cancelled') {
         _terminateWithReason(
           CallLifecycleState.cancelled,
           'Call cancelled',
-          logSummary: '📞 Missed voice call',
+          logSummary: '$typeIcon Missed $typeWord',
           notifyRemote: false,
         );
       } else if (session.status == 'missed') {
         _terminateWithReason(
           CallLifecycleState.missed,
           'No answer',
-          logSummary: '📞 Missed voice call',
+          logSummary: '$typeIcon Missed $typeWord',
           notifyRemote: false,
         );
       } else if (session.status == 'ended' || session.status == 'failed') {
@@ -452,10 +654,20 @@ class CallController extends ChangeNotifier {
           _state == CallLifecycleState.ringing) {
         _ringingTimeoutTimer?.cancel();
         _state = CallLifecycleState.connecting;
-        _statusLabel = 'Connecting audio…';
+        _statusLabel = _isVideoCall ? 'Connecting video…' : 'Connecting audio…';
         notifyListeners();
       }
     });
+  }
+
+  void _on1on1VideoStateChanged() {
+    final handle = _active1on1Call;
+    if (handle == null) return;
+    _cameraOn = handle.localCameraOn.value;
+    _isFrontCamera = handle.isFrontCamera.value;
+    _videoFallbackAudioOnly = handle.videoFallbackAudioOnly.value;
+    _syncOngoingCallNotification();
+    notifyListeners();
   }
 
   void _onPeerSpeakingChanged() {
@@ -504,7 +716,8 @@ class CallController extends ChangeNotifier {
         await _terminateWithReason(
           CallLifecycleState.missed,
           'No answer',
-          logSummary: '📞 Missed voice call',
+          logSummary:
+              _isVideoCall ? '📹 Missed video call' : '📞 Missed voice call',
           notifyRemote: false,
         );
       }
@@ -570,6 +783,8 @@ class CallController extends ChangeNotifier {
           (_connectedAt ?? DateTime.now()).millisecondsSinceEpoch,
       isGroupCall: _isGroupCall,
       groupId: _groupId,
+      isVideoCall: _isVideoCall && !_isGroupCall,
+      isCameraOff: !_cameraOn,
     );
   }
 
@@ -578,6 +793,109 @@ class CallController extends ChangeNotifier {
     _active1on1Call?.setMuted(_muted);
     _activeGroupCall?.setMuted(_muted);
     _syncOngoingCallNotification();
+    notifyListeners();
+  }
+
+  Future<void> toggleCamera() async {
+    final handle = _active1on1Call;
+    if (handle == null || _isGroupCall) return;
+    final desired = !_cameraOn;
+    final actual = await handle.setCameraEnabled(desired);
+    _cameraOn = actual;
+    _videoFallbackAudioOnly = handle.videoFallbackAudioOnly.value;
+    _syncOngoingCallNotification();
+    notifyListeners();
+  }
+
+  Future<void> switchCamera() async {
+    final handle = _active1on1Call;
+    if (handle == null || _isGroupCall || !_cameraOn) return;
+    await handle.switchCamera();
+    _isFrontCamera = handle.isFrontCamera.value;
+    notifyListeners();
+  }
+
+  Future<void> setVideoQuality(String quality) async {
+    if (quality != 'auto' && quality != 'data_saver' && quality != 'high') {
+      return;
+    }
+    _videoQuality = quality;
+    await _active1on1Call?.applyVideoQuality(quality);
+    if (_callId != null && !_isGroupCall) {
+      await voiceCallRepository.updateCallMediaState(
+        callId: _callId!,
+        isCaller: _isOutgoing,
+        videoQuality: quality,
+      );
+    }
+    notifyListeners();
+  }
+
+  /// Requests switching an active 1-on-1 voice call into a video call (requires recipient approval).
+  Future<void> requestVideoUpgrade() async {
+    final handle = _active1on1Call;
+    final id = _callId;
+    if (handle == null || id == null || _isGroupCall || _isVideoCall) return;
+    _videoUpgradeState = 'requested';
+    _videoUpgradeRequesterUid = handle.myUid;
+    notifyListeners();
+    await voiceCallRepository.requestVideoUpgrade(
+      callId: id,
+      requesterUid: handle.myUid,
+    );
+  }
+
+  /// Accepts an incoming voice -> video upgrade request on the same call session.
+  Future<void> acceptVideoUpgrade({bool enableMyCamera = true}) async {
+    final handle = _active1on1Call;
+    final id = _callId;
+    if (handle == null || id == null || _isGroupCall) return;
+    _isVideoCall = true;
+    _videoUpgradeState = 'accepted';
+    notifyListeners();
+    final camOk = await handle.upgradeToVideo(
+      enableMyCamera: enableMyCamera,
+      frontCamera: _isFrontCamera,
+      quality: _videoQuality,
+    );
+    _cameraOn = camOk;
+    await voiceCallRepository.respondVideoUpgrade(
+      callId: id,
+      accepted: true,
+      isCaller: _isOutgoing,
+      responderCameraOn: camOk,
+    );
+    _syncOngoingCallNotification();
+    _syncNativePipState();
+    notifyListeners();
+  }
+
+  /// Declines an incoming voice -> video upgrade request; voice call continues uninterrupted.
+  Future<void> declineVideoUpgrade() async {
+    final id = _callId;
+    if (id == null || _isGroupCall) return;
+    _videoUpgradeState = 'declined';
+    _videoUpgradeRequesterUid = null;
+    notifyListeners();
+    await voiceCallRepository.respondVideoUpgrade(
+      callId: id,
+      accepted: false,
+      isCaller: _isOutgoing,
+      responderCameraOn: false,
+    );
+  }
+
+  /// Downgrades a video call back to voice-only cleanly while preserving the audio call.
+  Future<void> switchToVoiceOnly() async {
+    final handle = _active1on1Call;
+    if (handle == null || _isGroupCall) return;
+    await handle.downgradeToVoiceOnly();
+    _isVideoCall = false;
+    _cameraOn = false;
+    _videoUpgradeState = 'none';
+    _videoUpgradeRequesterUid = null;
+    _syncOngoingCallNotification();
+    _syncNativePipState();
     notifyListeners();
   }
 
@@ -602,10 +920,13 @@ class CallController extends ChangeNotifier {
   Future<void> _writeCallLogIfCaller(String? customSummary) async {
     if (_callLogged || !_isOutgoing || _isGroupCall || _peerUid.isEmpty) return;
     _callLogged = true;
+    final typeIcon = _isVideoCall ? '📹' : '📞';
+    final typeLabel = _isVideoCall ? 'Video call' : 'Voice call';
+    final missedLabel = _isVideoCall ? 'Missed video call' : 'Missed voice call';
     final summary = customSummary ??
         (_elapsedSeconds > 0 || (_active1on1Call?.everConnected ?? false)
-            ? '📞 Voice call • $formattedDuration'
-            : '📞 Missed voice call');
+            ? '$typeIcon $typeLabel • $formattedDuration'
+            : '$typeIcon $missedLabel');
     await chatRepository.logCallInChat(
       friendUid: _peerUid,
       senderName: _myName,
@@ -643,7 +964,9 @@ class CallController extends ChangeNotifier {
       if (notifyRemote) {
         await voiceCallRepository.updateCallStatus(currentId, 'cancelled');
       }
-      await _writeCallLogIfCaller('📞 Cancelled voice call');
+      await _writeCallLogIfCaller(
+        _isVideoCall ? '📹 Cancelled video call' : '📞 Cancelled voice call',
+      );
       await _cleanupInternal(notifyRemote: false);
       return;
     }
@@ -670,6 +993,10 @@ class CallController extends ChangeNotifier {
       await PushNotificationService.cancelCallNotification(activeId);
     }
     await PushNotificationService.cancelOngoingCallNotification();
+    await voiceCallRepository.setVideoCallPipState(
+      active: false,
+      enabled: false,
+    );
 
     final c1 = _active1on1Call;
     _active1on1Call = null;
@@ -677,6 +1004,10 @@ class CallController extends ChangeNotifier {
       c1.audioState.removeListener(_on1on1AudioStateChanged);
       c1.transportMode.removeListener(_on1on1AudioStateChanged);
       c1.peerSpeaking.removeListener(_onPeerSpeakingChanged);
+      c1.localCameraOn.removeListener(_on1on1VideoStateChanged);
+      c1.remoteHasVideo.removeListener(_on1on1VideoStateChanged);
+      c1.isFrontCamera.removeListener(_on1on1VideoStateChanged);
+      c1.videoFallbackAudioOnly.removeListener(_on1on1VideoStateChanged);
       await c1.hangUp(notifyRemote: notifyRemote);
     }
 
@@ -688,6 +1019,14 @@ class CallController extends ChangeNotifier {
 
     _state = CallLifecycleState.idle;
     _isMinimized = false;
+    _isVideoCall = false;
+    _cameraOn = false;
+    _remoteCameraOn = false;
+    _remoteMicMuted = false;
+    _videoUpgradeState = 'none';
+    _videoUpgradeRequesterUid = null;
+    _isInPipMode = false;
+    _videoFallbackAudioOnly = false;
     _callId = null;
     _groupId = null;
     _elapsedSeconds = 0;

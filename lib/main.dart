@@ -50,13 +50,21 @@ class _MelowAppState extends State<MelowApp> {
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
           builder: (context, child) {
-            return Column(
+            return Stack(
               children: [
-                MinimizedCallBar(
+                Column(
+                  children: [
+                    MinimizedCallBar(
+                      services: widget.services,
+                      navigatorKey: melowRootNavigatorKey,
+                    ),
+                    Expanded(child: child ?? const SizedBox.shrink()),
+                  ],
+                ),
+                FloatingVideoPreview(
                   services: widget.services,
                   navigatorKey: melowRootNavigatorKey,
                 ),
-                Expanded(child: child ?? const SizedBox.shrink()),
               ],
             );
           },

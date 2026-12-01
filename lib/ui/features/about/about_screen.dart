@@ -27,7 +27,7 @@ class AboutScreen extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Version 4.0.0 (Build 23)',
+            'Version 4.1.0 (Build 24)',
             textAlign: TextAlign.center,
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
@@ -39,13 +39,28 @@ class AboutScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'What’s New in Version 4.0',
+                    'What’s New in Version 4.1',
                     style: Theme.of(context)
                         .textTheme
                         .titleMedium
                         ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 10),
+                  const _Bullet(
+                    text: 'Redesigned Friends Hub with 3 dedicated swipeable sub-tabs: Friends (with live search & Shareable Code / Create Group), Recent Chats (WhatsApp-style pinned, muted, unread & typing indicators), and Recent Calls (unified Voice & Video history with filters)',
+                  ),
+                  const _Bullet(
+                    text: 'Real-Time 1-to-1 Video Calling with private local outgoing preview, full-screen remote video, draggable corner preview (tap to swap views), front/rear camera flip, adaptive video quality (Data Saver / Auto / HD 720p), and audio-only fallback',
+                  ),
+                  const _Bullet(
+                    text: 'Live Voice-to-Video Call Upgrade (with recipient approval) & Switch to Voice-Only inside the same call session',
+                  ),
+                  const _Bullet(
+                    text: 'Minimized Video Calls with movable Floating Video Preview while playing games or chatting, plus Native Android Picture-in-Picture (PiP) mode & Ongoing Video Call Notification controls',
+                  ),
+                  const _Bullet(
+                    text: 'New Video Calling preferences in Settings: Default Camera, Join with Camera Off, PiP Mode, Mobile Data Saver, Video Quality, and Who Can Video Call Me',
+                  ),
                   const _Bullet(
                     text: 'Centralized Voice Calling System with global Minimized Call Bar across all screens & games, Ongoing Call Notification with Mute/End actions, Heartbeat crash/disconnect auto-termination, and Call History',
                   ),

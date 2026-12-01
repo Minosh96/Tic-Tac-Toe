@@ -349,7 +349,8 @@ class DirectChatMessage {
   bool get hasImage => imageBase64 != null && imageBase64!.isNotEmpty;
   bool get hasVoiceNote =>
       msgType == 'voice' || (audioBase64 != null && audioBase64!.isNotEmpty);
-  bool get isCallLog => msgType == 'call' || text.startsWith('📞');
+  bool get isCallLog =>
+      msgType == 'call' || text.startsWith('📞') || text.startsWith('📹');
   bool get isEdited => editedAt != null;
   bool get hasReply =>
       replyToText != null && replyToText!.trim().isNotEmpty;
@@ -414,11 +415,21 @@ class VoiceCallSession {
     required this.calleeName,
     this.calleeAvatar = 'fox',
     required this.status,
+    this.callType = 'voice',
+    this.callerCameraOn = false,
+    this.calleeCameraOn = false,
+    this.callerMicMuted = false,
+    this.calleeMicMuted = false,
+    this.videoUpgradeState = 'none',
+    this.videoUpgradeRequesterUid,
+    this.videoQuality = 'auto',
     this.roomId,
     this.groupId,
     this.groupName,
     this.offer,
     this.answer,
+    this.renegotiationOffer,
+    this.renegotiationAnswer,
     this.durationSeconds = 0,
     this.callerHeartbeatAt,
     this.calleeHeartbeatAt,
@@ -433,18 +444,29 @@ class VoiceCallSession {
   final String callerAvatar;
   final String calleeName;
   final String calleeAvatar;
-  final String status; // initiated | ringing | accepted | connecting | active | reconnecting | ended | declined | cancelled | missed | failed
+  final String status; // initiated | ringing | accepted | connecting | active | reconnecting | ended | declined | cancelled | missed | busy | failed
+  final String callType; // 'voice' | 'video'
+  final bool callerCameraOn;
+  final bool calleeCameraOn;
+  final bool callerMicMuted;
+  final bool calleeMicMuted;
+  final String videoUpgradeState; // 'none' | 'requested' | 'accepted' | 'declined'
+  final String? videoUpgradeRequesterUid;
+  final String videoQuality; // 'auto' | 'data_saver' | 'high'
   final String? roomId;
   final String? groupId;
   final String? groupName;
   final Map<String, dynamic>? offer;
   final Map<String, dynamic>? answer;
+  final Map<String, dynamic>? renegotiationOffer;
+  final Map<String, dynamic>? renegotiationAnswer;
   final int durationSeconds;
   final DateTime? callerHeartbeatAt;
   final DateTime? calleeHeartbeatAt;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
+  bool get isVideoCall => callType == 'video';
   bool get isRinging => status == 'ringing' || status == 'initiated';
   bool get isActive =>
       status == 'active' ||
@@ -456,6 +478,7 @@ class VoiceCallSession {
       status == 'declined' ||
       status == 'cancelled' ||
       status == 'missed' ||
+      status == 'busy' ||
       status == 'failed';
   bool get isGroupCall => groupId != null && groupId!.trim().isNotEmpty;
 
@@ -466,6 +489,11 @@ class VoiceCallSession {
   String peerAvatarFor(String myUid) =>
       callerUid == myUid ? calleeAvatar : callerAvatar;
 
+  bool peerCameraOnFor(String myUid) =>
+      callerUid == myUid ? calleeCameraOn : callerCameraOn;
+  bool peerMicMutedFor(String myUid) =>
+      callerUid == myUid ? calleeMicMuted : callerMicMuted;
+
   DateTime? peerHeartbeatFor(String myUid) =>
       callerUid == myUid ? calleeHeartbeatAt : callerHeartbeatAt;
 
@@ -473,6 +501,8 @@ class VoiceCallSession {
     DocumentSnapshot<Map<String, dynamic>> doc,
   ) {
     final data = doc.data() ?? const <String, dynamic>{};
+    final rawType = data['callType'] as String? ?? 'voice';
+    final isVid = rawType == 'video';
     return VoiceCallSession(
       callId: doc.id,
       callerUid: data['callerUid'] as String? ?? '',
@@ -482,6 +512,18 @@ class VoiceCallSession {
       calleeName: data['calleeName'] as String? ?? 'Friend',
       calleeAvatar: data['calleeAvatar'] as String? ?? 'fox',
       status: data['status'] as String? ?? 'ended',
+      callType: isVid ? 'video' : 'voice',
+      callerCameraOn: data['callerCameraOn'] is bool
+          ? data['callerCameraOn'] as bool
+          : isVid,
+      calleeCameraOn: data['calleeCameraOn'] is bool
+          ? data['calleeCameraOn'] as bool
+          : isVid,
+      callerMicMuted: data['callerMicMuted'] == true,
+      calleeMicMuted: data['calleeMicMuted'] == true,
+      videoUpgradeState: data['videoUpgradeState'] as String? ?? 'none',
+      videoUpgradeRequesterUid: data['videoUpgradeRequesterUid'] as String?,
+      videoQuality: data['videoQuality'] as String? ?? 'auto',
       roomId: data['roomId'] as String?,
       groupId: data['groupId'] as String?,
       groupName: data['groupName'] as String?,
@@ -490,6 +532,12 @@ class VoiceCallSession {
           : null,
       answer: data['answer'] is Map<String, dynamic>
           ? data['answer'] as Map<String, dynamic>
+          : null,
+      renegotiationOffer: data['renegotiationOffer'] is Map<String, dynamic>
+          ? data['renegotiationOffer'] as Map<String, dynamic>
+          : null,
+      renegotiationAnswer: data['renegotiationAnswer'] is Map<String, dynamic>
+          ? data['renegotiationAnswer'] as Map<String, dynamic>
           : null,
       durationSeconds: (data['durationSeconds'] as num?)?.toInt() ?? 0,
       callerHeartbeatAt: data['callerHeartbeatAt'] is Timestamp

@@ -7,6 +7,7 @@ import '../../../domain/models/social_models.dart';
 import '../../../domain/models/user_profile.dart';
 import '../../core/widgets/live_user_avatar.dart';
 import '../chat/friend_chat_screen.dart';
+import '../chat/video_call_screen.dart';
 import '../chat/voice_call_screen.dart';
 import '../groups/group_voice_call_screen.dart';
 import '../room/room_page.dart';
@@ -206,7 +207,9 @@ class NotificationsSheet extends StatelessWidget {
                                           title: Text(
                                             call.isGroupCall
                                                 ? '📞 Incoming group call from ${call.callerName} (${call.groupName ?? 'Group'})'
-                                                : '📞 Incoming call from ${call.callerName}',
+                                                : (call.isVideoCall
+                                                    ? '📹 Incoming video call from ${call.callerName}'
+                                                    : '📞 Incoming call from ${call.callerName}'),
                                             style: const TextStyle(
                                               fontWeight: FontWeight.w800,
                                             ),
@@ -224,8 +227,10 @@ class NotificationsSheet extends StatelessWidget {
                                                     .declineCall(call.callId),
                                               ),
                                               IconButton.filled(
-                                                icon: const Icon(
-                                                  Icons.call_rounded,
+                                                icon: Icon(
+                                                  call.isVideoCall
+                                                      ? Icons.videocam_rounded
+                                                      : Icons.call_rounded,
                                                 ),
                                                 onPressed: () {
                                                   Navigator.pop(context);
@@ -246,6 +251,18 @@ class NotificationsSheet extends StatelessWidget {
                                                                   'astro',
                                                           incomingAlertCallId:
                                                               call.callId,
+                                                        ),
+                                                      ),
+                                                    );
+                                                  } else if (call.isVideoCall) {
+                                                    Navigator.push(
+                                                      context,
+                                                      MaterialPageRoute(
+                                                        builder: (_) =>
+                                                            VideoCallScreen
+                                                                .incoming(
+                                                          services: services,
+                                                          session: call,
                                                         ),
                                                       ),
                                                     );

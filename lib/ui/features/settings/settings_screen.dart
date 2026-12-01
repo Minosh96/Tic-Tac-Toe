@@ -222,6 +222,113 @@ class SettingsScreen extends StatelessWidget {
                           value: prefs.autoDownloadMedia,
                           onChanged: (v) => prefs.setAutoDownloadMedia(v),
                         ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.camera_front_rounded),
+                          title: const Text('Default to Front Camera'),
+                          subtitle: const Text(
+                            'Start 1-on-1 video calls with the front-facing camera',
+                          ),
+                          value: prefs.defaultFrontCamera,
+                          onChanged: (v) => prefs.setDefaultFrontCamera(v),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.videocam_off_outlined),
+                          title: const Text('Camera Off When Joining Video Call'),
+                          subtitle: const Text(
+                            'Join video calls with camera muted until you turn it on',
+                          ),
+                          value: prefs.joinVideoCameraOff,
+                          onChanged: (v) => prefs.setJoinVideoCameraOff(v),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary:
+                              const Icon(Icons.picture_in_picture_alt_rounded),
+                          title: const Text('Picture-in-Picture (PiP) Mode'),
+                          subtitle: const Text(
+                            'Keep a floating video preview when switching apps on Android',
+                          ),
+                          value: prefs.pipEnabled,
+                          onChanged: (v) => prefs.setPipEnabled(v),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.data_saver_on_rounded),
+                          title: const Text('Mobile Data Saver for Video Calls'),
+                          subtitle: const Text(
+                            'Reduce video resolution & bitrate to conserve mobile data',
+                          ),
+                          value: prefs.mobileDataSaver,
+                          onChanged: (v) => prefs.setMobileDataSaver(v),
+                        ),
+                        const Divider(height: 1),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Preferred Video Call Quality',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                child: SegmentedButton<String>(
+                                  showSelectedIcon: false,
+                                  segments: const [
+                                    ButtonSegment(
+                                      value: 'data_saver',
+                                      label: Text('Low'),
+                                    ),
+                                    ButtonSegment(
+                                      value: 'auto',
+                                      label: Text('Auto'),
+                                    ),
+                                    ButtonSegment(
+                                      value: 'high',
+                                      label: Text('HD 720p'),
+                                    ),
+                                  ],
+                                  selected: {prefs.preferredVideoQuality},
+                                  onSelectionChanged: (v) =>
+                                      prefs.setPreferredVideoQuality(v.first),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                'Who Can Video Call Me',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                child: SegmentedButton<String>(
+                                  showSelectedIcon: false,
+                                  segments: const [
+                                    ButtonSegment(
+                                      value: 'friends',
+                                      label: Text('Friends'),
+                                    ),
+                                    ButtonSegment(
+                                      value: 'everyone',
+                                      label: Text('Everyone'),
+                                    ),
+                                    ButtonSegment(
+                                      value: 'nobody',
+                                      label: Text('Nobody'),
+                                    ),
+                                  ],
+                                  selected: {prefs.whoCanVideoCallMe},
+                                  onSelectionChanged: (v) =>
+                                      prefs.setWhoCanVideoCallMe(v.first),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -590,7 +697,7 @@ class SettingsScreen extends StatelessWidget {
                     child: ListTile(
                       leading: const Icon(Icons.info_outline_rounded),
                       title: const Text('About Melow Tic Tac Toe'),
-                      subtitle: const Text('Version 4.0.0 • Melow Labs'),
+                      subtitle: const Text('Version 4.1.0 • Melow Labs'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.push(
                         context,

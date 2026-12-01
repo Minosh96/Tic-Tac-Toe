@@ -23,6 +23,8 @@ class PushNotificationService {
   static void Function(Map<String, dynamic> navEvent)? _onNavigationEvent;
   static void Function()? _onEndActiveCall;
   static void Function()? _onToggleMuteCall;
+  static void Function()? _onToggleCameraCall;
+  static void Function(bool inPip)? _onPipModeChanged;
   static bool _handlerRegistered = false;
 
   static void _ensureMethodHandler() {
@@ -48,6 +50,12 @@ class PushNotificationService {
         case 'toggleMuteFromNotification':
           _onToggleMuteCall?.call();
           break;
+        case 'toggleCameraFromNotification':
+          _onToggleCameraCall?.call();
+          break;
+        case 'onPipModeChanged':
+          _onPipModeChanged?.call(call.arguments == true);
+          break;
       }
     });
   }
@@ -69,14 +77,18 @@ class PushNotificationService {
     _onNavigationEvent = handler;
   }
 
-  /// Registers callbacks for ongoing active call notification actions (`Mute/Unmute` and `End Call`).
+  /// Registers callbacks for ongoing active call notification actions (`Mute/Unmute`, `Camera On/Off`, `End Call`) and PiP transitions.
   static void setOngoingCallNotificationCallbacks({
     void Function()? onToggleMute,
+    void Function()? onToggleCamera,
     void Function()? onEndCall,
+    void Function(bool inPip)? onPipModeChanged,
   }) {
     _ensureMethodHandler();
     _onToggleMuteCall = onToggleMute;
+    _onToggleCameraCall = onToggleCamera;
     _onEndActiveCall = onEndCall;
+    _onPipModeChanged = onPipModeChanged;
   }
 
   static Future<String?> consumePendingAutoAnswerCallId() async {
@@ -169,6 +181,7 @@ class PushNotificationService {
     bool isGroupCall = false,
     String? groupName,
     String? groupId,
+    bool isVideoCall = false,
   }) async {
     try {
       await _channel.invokeMethod('showCallNotification', {
@@ -177,6 +190,7 @@ class PushNotificationService {
         'isGroupCall': isGroupCall,
         'groupName': groupName,
         if (groupId != null) 'groupId': groupId,
+        'isVideoCall': isVideoCall,
       });
     } catch (_) {}
   }
@@ -188,6 +202,8 @@ class PushNotificationService {
     required int connectedAtMs,
     bool isGroupCall = false,
     String? groupId,
+    bool isVideoCall = false,
+    bool isCameraOff = false,
   }) async {
     try {
       await _channel.invokeMethod('showOngoingCallNotification', {
@@ -197,6 +213,8 @@ class PushNotificationService {
         'connectedAtMs': connectedAtMs,
         'isGroupCall': isGroupCall,
         if (groupId != null) 'groupId': groupId,
+        'isVideoCall': isVideoCall,
+        'isCameraOff': isCameraOff,
       });
     } catch (_) {}
   }
