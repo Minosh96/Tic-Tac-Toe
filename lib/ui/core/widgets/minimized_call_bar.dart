@@ -5,13 +5,13 @@ import '../../../core/services/app_services.dart';
 import '../../core/app_theme.dart';
 import '../../features/chat/video_call_screen.dart';
 import '../../features/chat/voice_call_screen.dart';
+import '../../features/groups/group_video_call_screen.dart';
 import '../../features/groups/group_voice_call_screen.dart';
 import 'live_user_avatar.dart';
 
-/// Persistent WhatsApp-style Minimized Call Control Bar (Voice & Video Calls).
+/// Persistent WhatsApp-style Minimized Call Control Bar (Voice, Video, Group Voice & Group Video).
 /// Stays visible at the top of the app across ALL screens (Home, Single Player,
-/// Multiplayer Room, Group Tournaments, Friends, Chats, Calls, Ranks, Profile, Settings)
-/// whenever a 1-on-1 voice/video or Group voice call is active and minimized.
+/// Multiplayer Room, Group Tournaments, Friends, Chats, Calls, Ranks, Profile, Settings).
 class MinimizedCallBar extends StatelessWidget {
   const MinimizedCallBar({
     super.key,
@@ -26,16 +26,27 @@ class MinimizedCallBar extends StatelessWidget {
     final ctrl = services.callController;
     final nav = navigatorKey.currentState;
     if (!ctrl.hasActiveSession || nav == null) return;
+    if (ctrl.isCallScreenVisible) {
+      ctrl.expandCall();
+      return;
+    }
     ctrl.expandCall();
     if (ctrl.isGroupCall && ctrl.groupId != null) {
       nav.push(
         MaterialPageRoute(
-          builder: (_) => GroupVoiceCallScreen(
-            services: services,
-            groupId: ctrl.groupId!,
-            myName: ctrl.myName,
-            myAvatar: ctrl.myAvatar,
-          ),
+          builder: (_) => ctrl.isVideoCall
+              ? GroupVideoCallScreen(
+                  services: services,
+                  groupId: ctrl.groupId!,
+                  myName: ctrl.myName,
+                  myAvatar: ctrl.myAvatar,
+                )
+              : GroupVoiceCallScreen(
+                  services: services,
+                  groupId: ctrl.groupId!,
+                  myName: ctrl.myName,
+                  myAvatar: ctrl.myAvatar,
+                ),
         ),
       );
     } else if (ctrl.isVideoCall) {
@@ -70,6 +81,10 @@ class MinimizedCallBar extends StatelessWidget {
                 ? const Color(0xFF0F766E)
                 : const Color(0xFF059669));
 
+        final groupCountStr = ctrl.isGroupCall && ctrl.groupConnectedCount > 0
+            ? ' (${ctrl.groupConnectedCount}/5)'
+            : '';
+
         return Material(
           color: bgColor,
           elevation: 6,
@@ -102,10 +117,10 @@ class MinimizedCallBar extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Icon(
-                      ctrl.isGroupCall
-                          ? Icons.groups_rounded
-                          : (ctrl.isVideoCall
-                              ? Icons.videocam_rounded
+                      ctrl.isVideoCall
+                          ? Icons.videocam_rounded
+                          : (ctrl.isGroupCall
+                              ? Icons.groups_rounded
                               : Icons.phone_in_talk_rounded),
                       color: Colors.white,
                       size: 18,
@@ -113,7 +128,7 @@ class MinimizedCallBar extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '${ctrl.peerName} • ${ctrl.isConnected ? ctrl.formattedDuration : ctrl.statusLabel}',
+                        '${ctrl.peerName}$groupCountStr • ${ctrl.isConnected ? ctrl.formattedDuration : ctrl.statusLabel}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -123,10 +138,12 @@ class MinimizedCallBar extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (ctrl.isVideoCall && !ctrl.isGroupCall)
+                    if (ctrl.isVideoCall)
                       IconButton(
                         visualDensity: VisualDensity.compact,
-                        tooltip: ctrl.cameraOn ? 'Turn Camera Off' : 'Turn Camera On',
+                        tooltip: ctrl.cameraOn
+                            ? 'Turn Camera Off'
+                            : 'Turn Camera On',
                         onPressed: ctrl.toggleCamera,
                         icon: Icon(
                           ctrl.cameraOn
@@ -152,7 +169,7 @@ class MinimizedCallBar extends StatelessWidget {
                     ),
                     IconButton(
                       visualDensity: VisualDensity.compact,
-                      tooltip: 'End Call',
+                      tooltip: ctrl.isGroupCall ? 'Leave Call' : 'End Call',
                       onPressed: () => ctrl.endCall(notifyRemote: true),
                       icon: const Icon(
                         Icons.call_end_rounded,
@@ -181,9 +198,9 @@ class MinimizedCallBar extends StatelessWidget {
   }
 }
 
-/// Movable in-app Floating Video Preview Overlay shown while a 1-on-1 video call
-/// is minimized, allowing players to play games or chat while seeing the live video.
-/// Tapping restores the full VideoCallScreen; disappears immediately when call ends.
+/// Movable in-app Floating Video Preview Overlay shown while a 1-on-1 or Group
+/// video call is minimized, letting players continue games or chat while viewing
+/// the remote participant or active group speaker. Tapping restores the full call screen.
 class FloatingVideoPreview extends StatefulWidget {
   const FloatingVideoPreview({
     super.key,
@@ -205,12 +222,29 @@ class _FloatingVideoPreviewState extends State<FloatingVideoPreview> {
     final ctrl = widget.services.callController;
     final nav = widget.navigatorKey.currentState;
     if (!ctrl.hasActiveSession || nav == null) return;
+    if (ctrl.isCallScreenVisible) {
+      ctrl.expandCall();
+      return;
+    }
     ctrl.expandCall();
-    nav.push(
-      MaterialPageRoute(
-        builder: (_) => VideoCallScreen.active(services: widget.services),
-      ),
-    );
+    if (ctrl.isGroupCall && ctrl.groupId != null) {
+      nav.push(
+        MaterialPageRoute(
+          builder: (_) => GroupVideoCallScreen(
+            services: widget.services,
+            groupId: ctrl.groupId!,
+            myName: ctrl.myName,
+            myAvatar: ctrl.myAvatar,
+          ),
+        ),
+      );
+    } else {
+      nav.push(
+        MaterialPageRoute(
+          builder: (_) => VideoCallScreen.active(services: widget.services),
+        ),
+      );
+    }
   }
 
   @override
@@ -222,7 +256,6 @@ class _FloatingVideoPreviewState extends State<FloatingVideoPreview> {
         if (!ctrl.hasActiveSession ||
             !ctrl.isMinimized ||
             !ctrl.isVideoCall ||
-            ctrl.isGroupCall ||
             ctrl.isInPipMode) {
           return const SizedBox.shrink();
         }
@@ -238,18 +271,42 @@ class _FloatingVideoPreviewState extends State<FloatingVideoPreview> {
         );
         final pos = _position ?? defaultPos;
 
-        final handle = ctrl.active1on1Call;
-        final showRemoteVideo = handle != null &&
-            ctrl.isConnected &&
-            ctrl.remoteCameraOn &&
-            handle.remoteHasVideo.value &&
-            !ctrl.videoFallbackAudioOnly;
+        RTCVideoRenderer? activeRenderer;
+        bool mirrorRenderer = false;
+        String label = ctrl.isConnected ? ctrl.formattedDuration : ctrl.peerName;
+
+        if (ctrl.isGroupCall) {
+          final gv = ctrl.activeGroupVideoCall;
+          if (gv != null) {
+            final speakerUid = gv.activeSpeakerUid;
+            final peer = (speakerUid != null ? gv.remotePeers[speakerUid] : null) ??
+                gv.remotePeers.values.where((p) => p.hasVideo).firstOrNull;
+            if (peer != null && (peer.hasVideo || peer.renderer.srcObject != null)) {
+              activeRenderer = peer.renderer;
+            } else if (gv.cameraOn && gv.localRenderer.srcObject != null) {
+              activeRenderer = gv.localRenderer;
+              mirrorRenderer = gv.isFrontCamera;
+            }
+          }
+          label = '${ctrl.groupConnectedCount}/5 • ${ctrl.formattedDuration}';
+        } else {
+          final handle = ctrl.active1on1Call;
+          if (handle != null &&
+              ctrl.isConnected &&
+              ctrl.remoteCameraOn &&
+              (handle.remoteHasVideo.value ||
+                  handle.remoteRenderer.srcObject != null) &&
+              !ctrl.videoFallbackAudioOnly) {
+            activeRenderer = handle.remoteRenderer;
+          }
+        }
 
         return Positioned(
           left: pos.dx.clamp(10.0, (size.width - w - 10.0).clamp(10.0, 9999.0)),
           top: pos.dy.clamp(
             pad.top + 56.0,
-            (size.height - h - pad.bottom - 12.0).clamp(pad.top + 56.0, 9999.0),
+            (size.height - h - pad.bottom - 12.0)
+                .clamp(pad.top + 56.0, 9999.0),
           ),
           child: GestureDetector(
             onTap: _restoreVideoCall,
@@ -284,9 +341,10 @@ class _FloatingVideoPreviewState extends State<FloatingVideoPreview> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (showRemoteVideo)
+                    if (activeRenderer != null)
                       RTCVideoView(
-                        handle.remoteRenderer,
+                        activeRenderer,
+                        mirror: mirrorRenderer,
                         objectFit:
                             RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                       )
@@ -326,9 +384,7 @@ class _FloatingVideoPreviewState extends State<FloatingVideoPreview> {
                           children: [
                             Expanded(
                               child: Text(
-                                ctrl.isConnected
-                                    ? ctrl.formattedDuration
-                                    : ctrl.peerName,
+                                label,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(

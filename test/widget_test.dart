@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:melow_tic_tac_toe/core/services/preferences_controller.dart';
+import 'package:melow_tic_tac_toe/data/repositories/voice_call_repository.dart';
 import 'package:melow_tic_tac_toe/domain/game_engine.dart';
 import 'package:melow_tic_tac_toe/domain/models/game_room.dart';
+import 'package:melow_tic_tac_toe/domain/models/group_models.dart';
 import 'package:melow_tic_tac_toe/domain/models/social_models.dart';
 import 'package:melow_tic_tac_toe/domain/models/user_profile.dart';
 import 'package:melow_tic_tac_toe/ui/core/app_theme.dart';
 import 'package:melow_tic_tac_toe/ui/core/widgets/emoji_picker_grid.dart';
 import 'package:melow_tic_tac_toe/ui/features/about/about_screen.dart';
+import 'package:melow_tic_tac_toe/ui/features/chat/call_history_view.dart';
 import 'package:melow_tic_tac_toe/ui/features/room/widgets/blitz_timer_bar.dart';
 import 'package:melow_tic_tac_toe/ui/features/room/widgets/game_board.dart';
 import 'package:melow_tic_tac_toe/ui/features/room/widgets/scoreboard_card.dart';
@@ -462,14 +465,75 @@ void main() {
     expect(hydrated.whoCanVideoCallMe, 'nobody');
   });
 
-  testWidgets('AboutScreen shows v4.1.0 branding and Melow Labs credit', (
+  test('GroupActiveCall enforces 5-participant limit, tracks independent states, video/mic & host transfer', () {
+    const call = GroupActiveCall(
+      callSessionId: 'gvcall_100',
+      initiatorUid: 'u1',
+      initiatorName: 'Alice',
+      status: 'active',
+      activeMemberUids: ['u1', 'u2', 'u3', 'u4', 'u5'],
+      callType: 'video',
+      hostUid: 'u2',
+      invitedUids: ['u1', 'u2', 'u3', 'u4', 'u5'],
+      participantStates: {
+        'u1': 'connected',
+        'u2': 'connected',
+        'u3': 'reconnecting',
+        'u4': 'connected',
+        'u5': 'connected',
+      },
+      cameraOnByUid: {'u1': true, 'u2': false, 'u3': true},
+      micMutedByUid: {'u1': false, 'u2': true},
+      videoUpgradeRequestedBy: 'u1',
+    );
+
+    expect(GroupActiveCall.maxParticipants, 5);
+    expect(call.isVideoCall, isTrue);
+    expect(call.isOngoing, isTrue);
+    expect(call.isFull, isTrue);
+    expect(call.effectiveHostUid, 'u2');
+    expect(call.isCameraOnFor('u1'), isTrue);
+    expect(call.isCameraOnFor('u2'), isFalse);
+    expect(call.isMicMutedFor('u2'), isTrue);
+    expect(call.stateFor('u3'), 'reconnecting');
+
+    final roundTrip = GroupActiveCall.fromMap(call.toMap());
+    expect(roundTrip.callSessionId, 'gvcall_100');
+    expect(roundTrip.isVideoCall, isTrue);
+    expect(roundTrip.effectiveHostUid, 'u2');
+    expect(roundTrip.activeMemberUids.length, 5);
+    expect(roundTrip.stateFor('u3'), 'reconnecting');
+    expect(roundTrip.videoUpgradeRequestedBy, 'u1');
+  });
+
+  test('CallMediaConnectionState and CallHistoryFilter expose all required v4.2.0 states and filters', () {
+    expect(
+      CallMediaConnectionState.values.map((s) => s.name),
+      containsAll([
+        'ringing',
+        'connecting',
+        'establishingVideo',
+        'audioConnected',
+        'videoConnected',
+        'reconnecting',
+        'videoUnavailable',
+        'ended',
+      ]),
+    );
+    expect(
+      CallHistoryFilter.values.map((f) => f.label),
+      containsAll(['All Calls', 'Missed', 'Voice', 'Video', 'Group Calls']),
+    );
+  });
+
+  testWidgets('AboutScreen shows v4.2.0 branding and Melow Labs credit', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
       MaterialApp(theme: AppTheme.dark(), home: const AboutScreen()),
     );
     expect(find.text('Melow Tic Tac Toe'), findsOneWidget);
-    expect(find.text('Version 4.1.0 (Build 24)'), findsOneWidget);
+    expect(find.text('Version 4.2.0 (Build 25)'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Developed at Melow Labs'),
       200,

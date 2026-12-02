@@ -9,6 +9,7 @@ import '../../core/widgets/live_user_avatar.dart';
 import '../chat/friend_chat_screen.dart';
 import '../chat/video_call_screen.dart';
 import '../chat/voice_call_screen.dart';
+import '../groups/group_video_call_screen.dart';
 import '../groups/group_voice_call_screen.dart';
 import '../room/room_page.dart';
 
@@ -206,7 +207,9 @@ class NotificationsSheet extends StatelessWidget {
                                           ),
                                           title: Text(
                                             call.isGroupCall
-                                                ? '📞 Incoming group call from ${call.callerName} (${call.groupName ?? 'Group'})'
+                                                ? (call.isVideoCall
+                                                    ? '📹 Incoming group video call from ${call.callerName} (${call.groupName ?? 'Group'})'
+                                                    : '📞 Incoming group call from ${call.callerName} (${call.groupName ?? 'Group'})')
                                                 : (call.isVideoCall
                                                     ? '📹 Incoming video call from ${call.callerName}'
                                                     : '📞 Incoming call from ${call.callerName}'),
@@ -224,7 +227,10 @@ class NotificationsSheet extends StatelessWidget {
                                                 ),
                                                 onPressed: () => services
                                                     .voiceCall
-                                                    .declineCall(call.callId),
+                                                    .declineCall(
+                                                  call.callId,
+                                                  groupId: call.groupId,
+                                                ),
                                               ),
                                               IconButton.filled(
                                                 icon: Icon(
@@ -238,20 +244,36 @@ class NotificationsSheet extends StatelessWidget {
                                                     Navigator.push(
                                                       context,
                                                       MaterialPageRoute(
-                                                        builder: (_) =>
-                                                            GroupVoiceCallScreen(
-                                                          services: services,
-                                                          groupId:
-                                                              call.groupId!,
-                                                          myName:
-                                                              me?.nickname ??
-                                                                  call.calleeName,
-                                                          myAvatar:
-                                                              me?.avatarId ??
-                                                                  'astro',
-                                                          incomingAlertCallId:
-                                                              call.callId,
-                                                        ),
+                                                        builder: (_) => call
+                                                                .isVideoCall
+                                                            ? GroupVideoCallScreen(
+                                                                services:
+                                                                    services,
+                                                                groupId: call
+                                                                    .groupId!,
+                                                                myName: me
+                                                                        ?.nickname ??
+                                                                    call.calleeName,
+                                                                myAvatar: me
+                                                                        ?.avatarId ??
+                                                                    'astro',
+                                                                incomingAlertCallId:
+                                                                    call.callId,
+                                                              )
+                                                            : GroupVoiceCallScreen(
+                                                                services:
+                                                                    services,
+                                                                groupId: call
+                                                                    .groupId!,
+                                                                myName: me
+                                                                        ?.nickname ??
+                                                                    call.calleeName,
+                                                                myAvatar: me
+                                                                        ?.avatarId ??
+                                                                    'astro',
+                                                                incomingAlertCallId:
+                                                                    call.callId,
+                                                              ),
                                                       ),
                                                     );
                                                   } else if (call.isVideoCall) {

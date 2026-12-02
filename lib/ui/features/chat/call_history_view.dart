@@ -5,6 +5,8 @@ import '../../../domain/models/social_models.dart';
 import '../../../domain/models/user_profile.dart';
 import '../../core/app_theme.dart';
 import '../../core/widgets/live_user_avatar.dart';
+import '../groups/group_detail_screen.dart';
+import '../groups/group_video_call_screen.dart';
 import '../groups/group_voice_call_screen.dart';
 import 'friend_chat_screen.dart';
 import 'video_call_screen.dart';
@@ -14,7 +16,8 @@ enum CallHistoryFilter {
   all('All Calls'),
   missed('Missed'),
   voice('Voice'),
-  video('Video');
+  video('Video'),
+  group('Group Calls');
 
   const CallHistoryFilter(this.label);
   final String label;
@@ -81,7 +84,9 @@ class _CallHistoryViewState extends State<CallHistoryView> {
       case CallHistoryFilter.voice:
         return !c.isVideoCall;
       case CallHistoryFilter.video:
-        return c.isVideoCall && !c.isGroupCall;
+        return c.isVideoCall;
+      case CallHistoryFilter.group:
+        return c.isGroupCall;
     }
   }
 
@@ -199,9 +204,11 @@ class _CallHistoryViewState extends State<CallHistoryView> {
                               ? Icons.videocam_rounded
                               : (f == CallHistoryFilter.voice
                                   ? Icons.call_rounded
-                                  : (f == CallHistoryFilter.missed
-                                      ? Icons.call_missed_rounded
-                                      : Icons.history_rounded)),
+                                  : (f == CallHistoryFilter.group
+                                      ? Icons.groups_rounded
+                                      : (f == CallHistoryFilter.missed
+                                          ? Icons.call_missed_rounded
+                                          : Icons.history_rounded))),
                           size: 16,
                         ),
                         label: Text(f.label),
@@ -295,8 +302,11 @@ class _CallHistoryViewState extends State<CallHistoryView> {
     }
 
     final typeTag = c.isGroupCall
-        ? 'Group'
+        ? (c.isVideoCall ? 'Group Video' : 'Group Voice')
         : (c.isVideoCall ? 'Video' : 'Voice');
+    final initiatorHint = c.isGroupCall && !isOutgoing
+        ? ' • by ${c.callerName}'
+        : '';
     final countBadge =
         entry.callIds.length > 1 ? ' (${entry.callIds.length})' : '';
 
@@ -354,7 +364,7 @@ class _CallHistoryViewState extends State<CallHistoryView> {
               const SizedBox(width: 4),
               Expanded(
                 child: Text(
-                  '$typeTag • $statusLabel${_formatDuration(c.durationSeconds)} • ${_formatDateTime(c.createdAt)}',
+                  '$typeTag$initiatorHint • $statusLabel${_formatDuration(c.durationSeconds)} • ${_formatDateTime(c.createdAt)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 11.5),
@@ -403,7 +413,30 @@ class _CallHistoryViewState extends State<CallHistoryView> {
                   }
                 },
               ),
-              if (!c.isGroupCall && peerUid.isNotEmpty)
+              if (c.isGroupCall && c.groupId != null)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Group Video Call',
+                  icon: const Icon(
+                    Icons.videocam_rounded,
+                    color: AppTheme.purpleAccent,
+                    size: 21,
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => GroupVideoCallScreen(
+                          services: widget.services,
+                          groupId: c.groupId!,
+                          myName: widget.me?.nickname ?? 'Player',
+                          myAvatar: widget.me?.avatarId ?? 'astro',
+                        ),
+                      ),
+                    );
+                  },
+                )
+              else if (!c.isGroupCall && peerUid.isNotEmpty)
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   tooltip: 'Video Call',
@@ -432,7 +465,21 @@ class _CallHistoryViewState extends State<CallHistoryView> {
                 padding: EdgeInsets.zero,
                 iconSize: 19,
                 onSelected: (action) async {
-                  if (action == 'chat' && !c.isGroupCall && peerUid.isNotEmpty) {
+                  if (action == 'group_chat' &&
+                      c.isGroupCall &&
+                      c.groupId != null) {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => GroupDetailScreen(
+                          services: widget.services,
+                          groupId: c.groupId!,
+                        ),
+                      ),
+                    );
+                  } else if (action == 'chat' &&
+                      !c.isGroupCall &&
+                      peerUid.isNotEmpty) {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
@@ -452,6 +499,11 @@ class _CallHistoryViewState extends State<CallHistoryView> {
                   }
                 },
                 itemBuilder: (_) => [
+                  if (c.isGroupCall && c.groupId != null)
+                    const PopupMenuItem(
+                      value: 'group_chat',
+                      child: Text('Open Group Conversation'),
+                    ),
                   if (!c.isGroupCall && peerUid.isNotEmpty)
                     const PopupMenuItem(
                       value: 'chat',

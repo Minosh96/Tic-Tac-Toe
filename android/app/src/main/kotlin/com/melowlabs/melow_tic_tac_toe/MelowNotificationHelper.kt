@@ -55,12 +55,16 @@ object MelowNotificationHelper {
 
     const val EXTRA_NAV_ACTION = "extra_nav_action" // answer_call | view_call | open_chat | open_group | open_invites
     const val EXTRA_CALL_ID = "extra_call_id"
+    const val EXTRA_CALLER_UID = "extra_caller_uid"
+    const val EXTRA_CALLER_NAME = "extra_caller_name"
     const val EXTRA_CALL_TYPE = "extra_call_type" // voice | video
+    const val EXTRA_CALL_SCOPE = "extra_call_scope" // individual | group
     const val EXTRA_AUTO_ANSWER_CALL_ID = "extra_auto_answer_call_id"
     const val EXTRA_CHAT_ID = "extra_chat_id"
     const val EXTRA_FRIEND_UID = "extra_friend_uid"
     const val EXTRA_FRIEND_NAME = "extra_friend_name"
     const val EXTRA_GROUP_ID = "extra_group_id"
+    const val EXTRA_GROUP_NAME = "extra_group_name"
     const val EXTRA_SENDER_NAME = "extra_sender_name"
 
     @Volatile
@@ -176,11 +180,15 @@ object MelowNotificationHelper {
         autoAnswerCallId: String? = null,
         navAction: String? = null,
         callId: String? = null,
+        callerUid: String? = null,
+        callerName: String? = null,
         callType: String? = null,
+        callScope: String? = null,
         chatId: String? = null,
         friendUid: String? = null,
         friendName: String? = null,
-        groupId: String? = null
+        groupId: String? = null,
+        groupName: String? = null
     ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -195,8 +203,17 @@ object MelowNotificationHelper {
             if (!callId.isNullOrEmpty()) {
                 putExtra(EXTRA_CALL_ID, callId)
             }
+            if (!callerUid.isNullOrEmpty()) {
+                putExtra(EXTRA_CALLER_UID, callerUid)
+            }
+            if (!callerName.isNullOrEmpty()) {
+                putExtra(EXTRA_CALLER_NAME, callerName)
+            }
             if (!callType.isNullOrEmpty()) {
                 putExtra(EXTRA_CALL_TYPE, callType)
+            }
+            if (!callScope.isNullOrEmpty()) {
+                putExtra(EXTRA_CALL_SCOPE, callScope)
             }
             if (!chatId.isNullOrEmpty()) {
                 putExtra(EXTRA_CHAT_ID, chatId)
@@ -209,6 +226,9 @@ object MelowNotificationHelper {
             }
             if (!groupId.isNullOrEmpty()) {
                 putExtra(EXTRA_GROUP_ID, groupId)
+            }
+            if (!groupName.isNullOrEmpty()) {
+                putExtra(EXTRA_GROUP_NAME, groupName)
             }
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -395,7 +415,8 @@ object MelowNotificationHelper {
         isGroupCall: Boolean = false,
         groupName: String? = null,
         groupId: String? = null,
-        isVideoCall: Boolean = false
+        isVideoCall: Boolean = false,
+        callerUid: String? = null
     ) {
         if (!canPostNotifications(context)) return
         // De-duplicate so we don't restart the ringtone or re-post for the same ringing callId
@@ -407,32 +428,42 @@ object MelowNotificationHelper {
         startRingingTone(context)
 
         val id = callNotificationId(callId)
-        val callTypeStr = if (isVideoCall && !isGroupCall) "video" else "voice"
+        val callTypeStr = if (isVideoCall) "video" else "voice"
+        val callScopeStr = if (isGroupCall) "group" else "individual"
         val viewCallPending = createOpenAppPendingIntent(
             context = context,
             reqCode = id,
             navAction = "view_call",
             callId = callId,
+            callerUid = callerUid,
+            callerName = callerName,
             callType = callTypeStr,
-            groupId = groupId
+            callScope = callScopeStr,
+            groupId = groupId,
+            groupName = groupName
         )
         val acceptCallPending = createOpenAppPendingIntent(
             context = context,
             reqCode = id + 2,
-            autoAnswerCallId = callId,
             navAction = "answer_call",
             callId = callId,
+            callerUid = callerUid,
+            callerName = callerName,
             callType = callTypeStr,
-            groupId = groupId
+            callScope = callScopeStr,
+            groupId = groupId,
+            groupName = groupName
         )
         val declinePending = createDeclineCallPendingIntent(context, callId)
 
         val title = when {
-            isGroupCall -> "📞 Incoming Group Call (${groupName ?: "Group"})"
+            isGroupCall && isVideoCall -> "📹 Incoming Group Video Call (${groupName ?: "Group"})"
+            isGroupCall -> "📞 Incoming Group Voice Call (${groupName ?: "Group"})"
             isVideoCall -> "📹 Incoming Video Call"
             else -> "📞 Incoming Voice Call"
         }
         val body = when {
+            isGroupCall && isVideoCall -> "$callerName started a Group Video Call • Tap Accept to join!"
             isGroupCall -> "$callerName started a Group Voice Call • Tap Accept to join!"
             isVideoCall -> "$callerName is inviting you to a Video Call on Melow"
             else -> "$callerName is calling you on Melow Tic Tac Toe"
@@ -500,7 +531,8 @@ object MelowNotificationHelper {
             reqCode = ONGOING_CALL_NOTIF_ID,
             navAction = "view_call",
             callId = callId,
-            callType = if (isVideoCall && !isGroupCall) "video" else "voice",
+            callType = if (isVideoCall) "video" else "voice",
+            callScope = if (isGroupCall) "group" else "individual",
             groupId = groupId
         )
 
@@ -529,6 +561,7 @@ object MelowNotificationHelper {
         val cameraPending = PendingIntent.getBroadcast(context, ONGOING_CALL_NOTIF_ID + 3, cameraIntent, piFlags)
 
         val title = when {
+            isGroupCall && isVideoCall -> "📹 Group Video Call • $participantName"
             isGroupCall -> "🎙️ Active Group Voice Call • $participantName"
             isVideoCall -> "📹 Ongoing Video Call • $participantName"
             else -> "🎙️ Ongoing Voice Call • $participantName"
@@ -560,7 +593,7 @@ object MelowNotificationHelper {
                 mutePending
             )
 
-        if (isVideoCall && !isGroupCall) {
+        if (isVideoCall) {
             builder.addAction(
                 android.R.drawable.ic_menu_camera,
                 if (isCameraOff) "Camera On" else "Camera Off",

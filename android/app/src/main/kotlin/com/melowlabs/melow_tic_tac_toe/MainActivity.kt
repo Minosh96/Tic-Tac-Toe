@@ -165,6 +165,7 @@ class MainActivity : FlutterActivity() {
 
                     "showCallNotification" -> {
                         val callId = call.argument<String>("callId") ?: "call"
+                        val callerUid = call.argument<String>("callerUid")
                         val callerName = call.argument<String>("callerName") ?: "Friend"
                         val isGroupCall = call.argument<Boolean>("isGroupCall") ?: false
                         val groupName = call.argument<String>("groupName")
@@ -177,7 +178,8 @@ class MainActivity : FlutterActivity() {
                             isGroupCall,
                             groupName,
                             groupId,
-                            isVideoCall
+                            isVideoCall,
+                            callerUid
                         )
                         result.success(true)
                     }
@@ -768,6 +770,35 @@ class MainActivity : FlutterActivity() {
 
     private fun handleIncomingCallAnswerIntent(intent: Intent?) {
         if (intent == null) return
+        val navAction = intent.getStringExtra(MelowNotificationHelper.EXTRA_NAV_ACTION)
+        if (!navAction.isNullOrEmpty()) {
+            val callId = intent.getStringExtra(MelowNotificationHelper.EXTRA_CALL_ID)
+            if (navAction == "answer_call" && !callId.isNullOrEmpty()) {
+                MelowNotificationHelper.cancelCallNotification(this, callId)
+            }
+            val ev = mapOf(
+                "action" to navAction,
+                "callId" to callId,
+                "callerUid" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALLER_UID),
+                "callerName" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALLER_NAME),
+                "callType" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALL_TYPE),
+                "callScope" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALL_SCOPE),
+                "chatId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CHAT_ID),
+                "friendUid" to intent.getStringExtra(MelowNotificationHelper.EXTRA_FRIEND_UID),
+                "friendName" to intent.getStringExtra(MelowNotificationHelper.EXTRA_FRIEND_NAME),
+                "groupId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_GROUP_ID),
+                "groupName" to intent.getStringExtra(MelowNotificationHelper.EXTRA_GROUP_NAME)
+            )
+            intent.removeExtra(MelowNotificationHelper.EXTRA_NAV_ACTION)
+            intent.removeExtra(MelowNotificationHelper.EXTRA_AUTO_ANSWER_CALL_ID)
+            pendingNavEvent = ev
+            mainHandler.post {
+                notifChannel?.invokeMethod("onNotificationNavigation", ev)
+            }
+            return
+        }
+
+        // Legacy fallback when only EXTRA_AUTO_ANSWER_CALL_ID is present
         val callId = intent.getStringExtra(MelowNotificationHelper.EXTRA_AUTO_ANSWER_CALL_ID)
         if (!callId.isNullOrEmpty()) {
             intent.removeExtra(MelowNotificationHelper.EXTRA_AUTO_ANSWER_CALL_ID)
@@ -775,24 +806,6 @@ class MainActivity : FlutterActivity() {
             pendingAutoAnswerCallId = callId
             mainHandler.post {
                 notifChannel?.invokeMethod("onAnswerCallFromNotification", callId)
-            }
-        }
-
-        val navAction = intent.getStringExtra(MelowNotificationHelper.EXTRA_NAV_ACTION)
-        if (!navAction.isNullOrEmpty()) {
-            val ev = mapOf(
-                "action" to navAction,
-                "callId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALL_ID),
-                "callType" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CALL_TYPE),
-                "chatId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_CHAT_ID),
-                "friendUid" to intent.getStringExtra(MelowNotificationHelper.EXTRA_FRIEND_UID),
-                "friendName" to intent.getStringExtra(MelowNotificationHelper.EXTRA_FRIEND_NAME),
-                "groupId" to intent.getStringExtra(MelowNotificationHelper.EXTRA_GROUP_ID)
-            )
-            intent.removeExtra(MelowNotificationHelper.EXTRA_NAV_ACTION)
-            pendingNavEvent = ev
-            mainHandler.post {
-                notifChannel?.invokeMethod("onNotificationNavigation", ev)
             }
         }
     }

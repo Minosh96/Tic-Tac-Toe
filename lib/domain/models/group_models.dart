@@ -187,8 +187,8 @@ class GroupActiveMatch {
   }
 }
 
-/// Active multi-person Group Voice Call state (supports up to 5 members in a single call,
-/// showing all joined members' profiles and allowing anyone who left to rejoin at any time).
+/// Active multi-person Group Voice or Video Call state (supports up to 5 members,
+/// independent per-participant states, host transfer, video upgrade, and anytime rejoin).
 class GroupActiveCall {
   const GroupActiveCall({
     required this.callSessionId,
@@ -196,16 +196,70 @@ class GroupActiveCall {
     required this.initiatorName,
     required this.status,
     required this.activeMemberUids,
+    this.callType = 'voice',
+    this.hostUid = '',
+    this.invitedUids = const <String>[],
+    this.participantStates = const <String, String>{},
+    this.cameraOnByUid = const <String, bool>{},
+    this.micMutedByUid = const <String, bool>{},
+    this.videoUpgradeRequestedBy,
   });
+
+  static const int maxParticipants = 5;
 
   final String callSessionId;
   final String initiatorUid;
   final String initiatorName;
   final String status; // 'active' | 'ended'
   final List<String> activeMemberUids;
+  final String callType; // 'voice' | 'video'
+  final String hostUid;
+  final List<String> invitedUids;
+  final Map<String, String> participantStates; // invited | ringing | connecting | connected | declined | missed | reconnecting | disconnected | left
+  final Map<String, bool> cameraOnByUid;
+  final Map<String, bool> micMutedByUid;
+  final String? videoUpgradeRequestedBy;
 
+  bool get isVideoCall => callType == 'video';
   bool get isOngoing => status == 'active' && activeMemberUids.isNotEmpty;
+  bool get isFull => activeMemberUids.length >= maxParticipants;
+  String get effectiveHostUid => hostUid.isNotEmpty ? hostUid : initiatorUid;
   bool isMemberInCall(String uid) => activeMemberUids.contains(uid);
+  bool isCameraOnFor(String uid) => cameraOnByUid[uid] ?? false;
+  bool isMicMutedFor(String uid) => micMutedByUid[uid] ?? false;
+  String stateFor(String uid) {
+    final explicit = participantStates[uid];
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    return activeMemberUids.contains(uid) ? 'connected' : 'invited';
+  }
+
+  GroupActiveCall copyWith({
+    String? status,
+    List<String>? activeMemberUids,
+    String? callType,
+    String? hostUid,
+    List<String>? invitedUids,
+    Map<String, String>? participantStates,
+    Map<String, bool>? cameraOnByUid,
+    Map<String, bool>? micMutedByUid,
+    String? videoUpgradeRequestedBy,
+  }) {
+    return GroupActiveCall(
+      callSessionId: callSessionId,
+      initiatorUid: initiatorUid,
+      initiatorName: initiatorName,
+      status: status ?? this.status,
+      activeMemberUids: activeMemberUids ?? this.activeMemberUids,
+      callType: callType ?? this.callType,
+      hostUid: hostUid ?? this.hostUid,
+      invitedUids: invitedUids ?? this.invitedUids,
+      participantStates: participantStates ?? this.participantStates,
+      cameraOnByUid: cameraOnByUid ?? this.cameraOnByUid,
+      micMutedByUid: micMutedByUid ?? this.micMutedByUid,
+      videoUpgradeRequestedBy:
+          videoUpgradeRequestedBy ?? this.videoUpgradeRequestedBy,
+    );
+  }
 
   Map<String, dynamic> toMap() => {
         'callSessionId': callSessionId,
@@ -213,17 +267,56 @@ class GroupActiveCall {
         'initiatorName': initiatorName,
         'status': status,
         'activeMemberUids': activeMemberUids,
+        'callType': callType,
+        'hostUid': effectiveHostUid,
+        'invitedUids': invitedUids,
+        'participantStates': participantStates,
+        'cameraOnByUid': cameraOnByUid,
+        'micMutedByUid': micMutedByUid,
+        if (videoUpgradeRequestedBy != null &&
+            videoUpgradeRequestedBy!.isNotEmpty)
+          'videoUpgradeRequestedBy': videoUpgradeRequestedBy,
       };
 
   factory GroupActiveCall.fromMap(Map<String, dynamic> map) {
+    final states = <String, String>{};
+    if (map['participantStates'] is Map) {
+      for (final e in (map['participantStates'] as Map).entries) {
+        states[e.key.toString()] = e.value?.toString() ?? 'invited';
+      }
+    }
+    final cams = <String, bool>{};
+    if (map['cameraOnByUid'] is Map) {
+      for (final e in (map['cameraOnByUid'] as Map).entries) {
+        cams[e.key.toString()] = e.value == true;
+      }
+    }
+    final mics = <String, bool>{};
+    if (map['micMutedByUid'] is Map) {
+      for (final e in (map['micMutedByUid'] as Map).entries) {
+        mics[e.key.toString()] = e.value == true;
+      }
+    }
+    final initUid = map['initiatorUid'] as String? ?? '';
     return GroupActiveCall(
       callSessionId: map['callSessionId'] as String? ?? '',
-      initiatorUid: map['initiatorUid'] as String? ?? '',
+      initiatorUid: initUid,
       initiatorName: map['initiatorName'] as String? ?? 'Member',
       status: map['status'] as String? ?? 'ended',
       activeMemberUids: (map['activeMemberUids'] as List? ?? const [])
           .map((e) => e.toString())
           .toList(growable: false),
+      callType: map['callType'] as String? ?? 'voice',
+      hostUid: (map['hostUid'] as String?)?.isNotEmpty == true
+          ? map['hostUid'] as String
+          : initUid,
+      invitedUids: (map['invitedUids'] as List? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      participantStates: states,
+      cameraOnByUid: cams,
+      micMutedByUid: mics,
+      videoUpgradeRequestedBy: map['videoUpgradeRequestedBy'] as String?,
     );
   }
 }

@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model — Melow Tic Tac Toe v4.1.0
+// Assumed Data Model — Melow Tic Tac Toe v4.2.0
 // ===============================================================
 //
 // Collection: rooms/{roomId}
@@ -282,7 +282,20 @@ rules_version = '2';
 //   - cupName: string (optional, nullable, 0..80)
 //   - fixtures: list (optional, nullable, size <= 15)
 //   - activeMatch: map (optional, nullable, size <= 15)
-//   - activeCall: map (optional, nullable, size <= 10)
+//   - activeCall: map (optional, nullable; strictly validated by isValidGroupActiveCall,
+//     only existing group members may mutate):
+//     - callSessionId: string (required, 1..128)
+//     - initiatorUid: string (required, 1..128)
+//     - initiatorName: string (required, 1..40)
+//     - status: string (required, 'active' | 'ended')
+//     - activeMemberUids: list<string> (required, <= 5 UIDs, each 1..128)
+//     - callType: string (optional, nullable, 'voice' | 'video')
+//     - hostUid: string (optional, nullable, 0..128)
+//     - invitedUids: list<string> (optional, nullable, <= 5 UIDs, each 1..128)
+//     - participantStates: map<uid, string> (optional, nullable, size <= 5, values 1..24)
+//     - cameraOnByUid: map<uid, bool> (optional, nullable, size <= 5)
+//     - micMutedByUid: map<uid, bool> (optional, nullable, size <= 5)
+//     - videoUpgradeRequestedBy: string (optional, nullable, 0..128)
 //   - winsByUid: map (optional, nullable, size <= 5)
 //   - lossesByUid: map (optional, nullable, size <= 5)
 //   - drawsByUid: map (optional, nullable, size <= 5)
@@ -311,6 +324,23 @@ rules_version = '2';
 //   - audioBase64: string (required, 1..350000)
 //   - durationMs: int (required, 0..60000)
 //   - createdAt: timestamp (required, == request.time)
+//
+// Subcollection: groups/{groupId}/callSignals/{pairId} (P2P WebRTC Mesh Signaling, max 5 members)
+// Fields:
+//   - sessionId: string (required, 1..128)
+//   - offererUid: string (required, 1..128, == auth.uid on create, immutable)
+//   - answererUid: string (required, 1..128, != offererUid, group member on create, immutable)
+//   - offer: map (optional, nullable, keys subset of ['type', 'sdp'])
+//   - answer: map (optional, nullable, keys subset of ['type', 'sdp'])
+//   - updatedAt: timestamp (optional, nullable)
+//
+// Subcollections: groups/{groupId}/callSignals/{pairId}/offerCandidates/{candId}
+//                 groups/{groupId}/callSignals/{pairId}/answerCandidates/{candId}
+// Fields:
+//   - candidate: string (required, 0..2048)
+//   - sdpMid: string (optional, nullable, 0..64)
+//   - sdpMLineIndex: int (optional, nullable, 0..64)
+//   - createdAt: timestamp (optional, nullable)
 //
 // ===============================================================
 
@@ -409,6 +439,42 @@ service cloud.firestore {
         (data[field] is map && data[field].size() <= maxSize);
     }
 
+    function isValidParticipantStatesMapEntries(m, ks) {
+      return isValidUidListMax5(ks) &&
+        (ks.size() < 1 || isStringLen(m[ks[0]], 1, 24)) &&
+        (ks.size() < 2 || isStringLen(m[ks[1]], 1, 24)) &&
+        (ks.size() < 3 || isStringLen(m[ks[2]], 1, 24)) &&
+        (ks.size() < 4 || isStringLen(m[ks[3]], 1, 24)) &&
+        (ks.size() < 5 || isStringLen(m[ks[4]], 1, 24));
+    }
+
+    function isOptionalNullableParticipantStatesMap(data, field) {
+      return !(field in data) ||
+        data[field] == null || (
+          data[field] is map &&
+          data[field].size() <= 5 &&
+          isValidParticipantStatesMapEntries(data[field], data[field].keys())
+        );
+    }
+
+    function isValidBoolMapMax5Entries(m, ks) {
+      return isValidUidListMax5(ks) &&
+        (ks.size() < 1 || m[ks[0]] is bool) &&
+        (ks.size() < 2 || m[ks[1]] is bool) &&
+        (ks.size() < 3 || m[ks[2]] is bool) &&
+        (ks.size() < 4 || m[ks[3]] is bool) &&
+        (ks.size() < 5 || m[ks[4]] is bool);
+    }
+
+    function isOptionalNullableBoolMapMax5(data, field) {
+      return !(field in data) ||
+        data[field] == null || (
+          data[field] is map &&
+          data[field].size() <= 5 &&
+          isValidBoolMapMax5Entries(data[field], data[field].keys())
+        );
+    }
+
     function isValidUnreadBy(d) {
       return !('unreadBy' in d) ||
         d.unreadBy == null ||
@@ -504,6 +570,14 @@ service cloud.firestore {
       return signedIn() &&
         exists(/databases/$(database)/documents/groups/$(groupId)) &&
         request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+    }
+
+    function isGroupCallSignalParticipantOrPending(groupId, pairId) {
+      return groupExistsAndMember(groupId) && (
+        !exists(/databases/$(database)/documents/groups/$(groupId)/callSignals/$(pairId)) ||
+        get(/databases/$(database)/documents/groups/$(groupId)/callSignals/$(pairId)).data.offererUid == request.auth.uid ||
+        get(/databases/$(database)/documents/groups/$(groupId)/callSignals/$(pairId)).data.answererUid == request.auth.uid
+      );
     }
 
     function callExistsAndParticipant(callId) {
@@ -1032,6 +1106,46 @@ service cloud.firestore {
         d.createdAt == request.time;
     }
 
+    function isValidGroupActiveCall(ac) {
+      return ac is map &&
+        ac.keys().hasOnly([
+          'callSessionId', 'initiatorUid', 'initiatorName', 'status', 'activeMemberUids',
+          'callType', 'hostUid', 'invitedUids', 'participantStates',
+          'cameraOnByUid', 'micMutedByUid', 'videoUpgradeRequestedBy'
+        ]) &&
+        ac.keys().hasAll([
+          'callSessionId', 'initiatorUid', 'initiatorName', 'status', 'activeMemberUids'
+        ]) &&
+        isStringLen(ac.callSessionId, 1, 128) &&
+        isStringLen(ac.initiatorUid, 1, 128) &&
+        isStringLen(ac.initiatorName, 1, 40) &&
+        ac.status in ['active', 'ended'] &&
+        isValidUidListMax5(ac.activeMemberUids) &&
+        (!('callType' in ac) || ac.callType == null || ac.callType in ['voice', 'video']) &&
+        isOptionalNullableString(ac, 'hostUid', 0, 128) &&
+        (!('invitedUids' in ac) || ac.invitedUids == null || isValidUidListMax5(ac.invitedUids)) &&
+        isOptionalNullableParticipantStatesMap(ac, 'participantStates') &&
+        isOptionalNullableBoolMapMax5(ac, 'cameraOnByUid') &&
+        isOptionalNullableBoolMapMax5(ac, 'micMutedByUid') &&
+        isOptionalNullableString(ac, 'videoUpgradeRequestedBy', 0, 128);
+    }
+
+    function isOptionalNullableGroupActiveCall(d) {
+      return !('activeCall' in d) || d.activeCall == null || isValidGroupActiveCall(d.activeCall);
+    }
+
+    function isValidGroupCallSignal(d) {
+      return d.keys().hasOnly(['sessionId', 'offererUid', 'answererUid', 'offer', 'answer', 'updatedAt']) &&
+        d.keys().hasAll(['sessionId', 'offererUid', 'answererUid']) &&
+        isStringLen(d.sessionId, 1, 128) &&
+        isStringLen(d.offererUid, 1, 128) &&
+        isStringLen(d.answererUid, 1, 128) &&
+        d.offererUid != d.answererUid &&
+        isOptionalNullableSdpMap(d, 'offer') &&
+        isOptionalNullableSdpMap(d, 'answer') &&
+        isOptionalNullableTimestamp(d, 'updatedAt');
+    }
+
     function isValidGroup(d) {
       return d.keys().hasOnly([
           'name', 'creatorUid', 'hostFriendCode', 'maxMembers',
@@ -1061,7 +1175,7 @@ service cloud.firestore {
         isOptionalNullableString(d, 'cupName', 0, 80) &&
         (!('fixtures' in d) || d.fixtures == null || (d.fixtures is list && d.fixtures.size() <= 15)) &&
         isOptionalNullableBoundedMap(d, 'activeMatch', 15) &&
-        isOptionalNullableBoundedMap(d, 'activeCall', 10) &&
+        isOptionalNullableGroupActiveCall(d) &&
         isOptionalNullableBoundedMap(d, 'winsByUid', 5) &&
         isOptionalNullableBoundedMap(d, 'lossesByUid', 5) &&
         isOptionalNullableBoundedMap(d, 'drawsByUid', 5) &&
@@ -1650,6 +1764,10 @@ service cloud.firestore {
       allow update: if signedIn()
         && isValidGroup(request.resource.data)
         && (
+          areImmutableFieldsUnchanged(['activeCall'])
+          || request.auth.uid in resource.data.memberUids
+        )
+        && (
           request.auth.uid in resource.data.memberUids
           || request.auth.uid == resource.data.creatorUid
           || (
@@ -1685,6 +1803,44 @@ service cloud.firestore {
         allow create: if groupExistsAndMember(groupId) &&
           isValidAudioChunk(request.resource.data);
         allow update, delete: if groupExistsAndMember(groupId);
+      }
+
+      match /callSignals/{pairId} {
+        allow read: if groupExistsAndMember(groupId) && (
+          resource == null ||
+          request.auth.uid == resource.data.offererUid ||
+          request.auth.uid == resource.data.answererUid
+        );
+
+        allow create: if groupExistsAndMember(groupId) &&
+          isStringLen(pairId, 3, 390) &&
+          isValidGroupCallSignal(request.resource.data) &&
+          request.auth.uid == request.resource.data.offererUid &&
+          request.resource.data.answererUid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+
+        allow update: if groupExistsAndMember(groupId) &&
+          (request.auth.uid == resource.data.offererUid || request.auth.uid == resource.data.answererUid) &&
+          areImmutableFieldsUnchanged(['offererUid', 'answererUid']) &&
+          isValidGroupCallSignal(request.resource.data);
+
+        allow delete: if groupExistsAndMember(groupId) && (
+          request.auth.uid == resource.data.offererUid ||
+          request.auth.uid == resource.data.answererUid
+        );
+
+        match /offerCandidates/{candId} {
+          allow read: if isGroupCallSignalParticipantOrPending(groupId, pairId);
+          allow create: if isGroupCallSignalParticipantOrPending(groupId, pairId) &&
+            isValidIceCandidate(request.resource.data);
+          allow update, delete: if false;
+        }
+
+        match /answerCandidates/{candId} {
+          allow read: if isGroupCallSignalParticipantOrPending(groupId, pairId);
+          allow create: if isGroupCallSignalParticipantOrPending(groupId, pairId) &&
+            isValidIceCandidate(request.resource.data);
+          allow update, delete: if false;
+        }
       }
     }
 

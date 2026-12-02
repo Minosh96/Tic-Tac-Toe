@@ -85,6 +85,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen> {
   @override
   void initState() {
     super.initState();
+    _ctrl.setCallScreenVisible(true);
     _ctrl.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _initSession());
   }
@@ -135,6 +136,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen> {
 
   @override
   void dispose() {
+    _ctrl.setCallScreenVisible(false);
     _ctrl.removeListener(_onControllerChanged);
     super.dispose();
   }

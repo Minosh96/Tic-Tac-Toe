@@ -92,6 +92,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   @override
   void initState() {
     super.initState();
+    _ctrl.setCallScreenVisible(true);
     _ctrl.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _initSession());
   }
@@ -175,6 +176,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   @override
   void dispose() {
     _autoHideTimer?.cancel();
+    _ctrl.setCallScreenVisible(false);
     _ctrl.removeListener(_onControllerChanged);
     super.dispose();
   }
@@ -462,10 +464,12 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
           final canShowRemoteVideo = handle != null &&
               isConnected &&
               _ctrl.remoteCameraOn &&
-              handle.remoteHasVideo.value &&
+              (handle.remoteHasVideo.value ||
+                  handle.remoteRenderer.srcObject != null) &&
               !_ctrl.videoFallbackAudioOnly;
           final canShowLocalVideo =
               handle != null && _ctrl.cameraOn && !_ctrl.videoFallbackAudioOnly;
+          final mediaLabel = _ctrl.mediaState.label;
 
           // Native Android PiP compact layout
           if (_ctrl.isInPipMode) {
@@ -539,10 +543,43 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
 
                 Widget buildRemoteSurface() {
                   if (canShowRemoteVideo) {
-                    return RTCVideoView(
-                      handle.remoteRenderer,
-                      objectFit:
-                          RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        RTCVideoView(
+                          handle.remoteRenderer,
+                          key: ValueKey(
+                            'remote_vid_${handle.callId}_${handle.remoteStreamRevision.value}',
+                          ),
+                          objectFit:
+                              RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                        ),
+                        if (!handle.remoteVideoDecoding.value)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: Center(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.65),
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
+                                  child: Text(
+                                    mediaLabel,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     );
                   }
                   return _buildAvatarBackdrop(
@@ -554,8 +591,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                             ? _ctrl.statusLabel
                             : 'Calling…')
                         : (_ctrl.videoFallbackAudioOnly
-                            ? 'Audio-only mode • Network or camera fallback'
-                            : '$peerName’s camera is off'),
+                            ? 'Video unavailable • Audio-only mode'
+                            : (!_ctrl.remoteCameraOn
+                                ? '$peerName’s camera is off'
+                                : mediaLabel)),
                   );
                 }
 

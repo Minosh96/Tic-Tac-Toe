@@ -178,6 +178,7 @@ class PushNotificationService {
   static Future<void> showCallNotification({
     required String callId,
     required String callerName,
+    String? callerUid,
     bool isGroupCall = false,
     String? groupName,
     String? groupId,
@@ -186,6 +187,7 @@ class PushNotificationService {
     try {
       await _channel.invokeMethod('showCallNotification', {
         'callId': callId,
+        if (callerUid != null) 'callerUid': callerUid,
         'callerName': callerName,
         'isGroupCall': isGroupCall,
         'groupName': groupName,

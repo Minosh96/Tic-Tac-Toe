@@ -9,8 +9,25 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../domain/models/group_models.dart';
 import '../../domain/models/social_models.dart';
+import 'group_video_call_engine.dart';
 
 enum VoiceTransportMode { connecting, webrtcLive, fullDuplexRelay }
+
+/// Granular, truthful media connection states derived from actual WebRTC
+/// ICE/peer states, remote track reception, and RTP stats (never just Firestore status).
+enum CallMediaConnectionState {
+  ringing('Ringing…'),
+  connecting('Connecting…'),
+  establishingVideo('Establishing video connection…'),
+  audioConnected('Audio connected'),
+  videoConnected('Video connected'),
+  reconnecting('Reconnecting…'),
+  videoUnavailable('Video unavailable • Audio-only'),
+  ended('Call ended');
+
+  const CallMediaConnectionState(this.label);
+  final String label;
+}
 
 /// Real-Time Hands-Free WhatsApp-Style Voice Call Manager:
 /// 1. Tries direct P2P WebRTC first (verified fast STUN + optional Firestore `config/rtc` TURN).
@@ -487,6 +504,32 @@ class VoiceCallRepository {
     });
   }
 
+  /// Fetches the authoritative latest call session directly from Firestore server
+  /// (falling back to cache only if offline). Critical for cold-start / background
+  /// notification taps so newly arrived calls never return stale null cache!
+  Future<VoiceCallSession?> getCallById(String callId) async {
+    if (callId.isEmpty) return null;
+    try {
+      final snap = await _db
+          .collection('calls')
+          .doc(callId)
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 6));
+      if (snap.exists && snap.data() != null) {
+        return VoiceCallSession.fromFirestore(snap);
+      }
+      return null;
+    } catch (_) {
+      try {
+        final fallback = await _db.collection('calls').doc(callId).get();
+        if (fallback.exists && fallback.data() != null) {
+          return VoiceCallSession.fromFirestore(fallback);
+        }
+      } catch (_) {}
+      return null;
+    }
+  }
+
   Future<void> _requestNativeMicPermission() async {
     try {
       final granted = await _audioChannel
@@ -601,14 +644,24 @@ class VoiceCallRepository {
       await pc.addTrack(track, localStream);
     }
 
-    // Reserve a video transceiver without attaching the caller's video track yet,
-    // guaranteeing zero video frames are transmitted before the recipient answers!
+    // Attach video track cleanly in Unified Plan so the SDP offer carries valid
+    // video msid/ssrc/codecs (`VP8`/`H264`). No network path (ICE/DTLS) exists
+    // until the recipient accepts and publishes their answer + ICE candidates!
     if (isVideoCall) {
-      final transceiver = await pc.addTransceiver(
-        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-        init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv),
-      );
-      activeCall._videoSender = transceiver.sender;
+      final videoTracks = localStream.getVideoTracks();
+      if (cameraActuallyOn && videoTracks.isNotEmpty) {
+        activeCall._videoSender =
+            await pc.addTrack(videoTracks.first, localStream);
+      } else {
+        final transceiver = await pc.addTransceiver(
+          kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+          init: RTCRtpTransceiverInit(
+            direction: TransceiverDirection.SendRecv,
+            streams: [localStream],
+          ),
+        );
+        activeCall._videoSender = transceiver.sender;
+      }
     }
 
     bool callDocCreated = false;
@@ -679,8 +732,6 @@ class VoiceCallRepository {
         if (!remoteSet && answer is Map) {
           remoteSet = true;
           final map = Map<String, dynamic>.from(answer);
-          // Recipient accepted! Now safely attach caller's video track if camera is ON.
-          await activeCall._attachLocalVideoOnAccept();
           activeCall._onPeerAnswered();
           try {
             await pc.setRemoteDescription(
@@ -695,6 +746,7 @@ class VoiceCallRepository {
               } catch (_) {}
             }
             pendingRemoteCandidates.clear();
+            await activeCall.applyVideoQuality(videoQuality);
           } catch (_) {
             await activeCall.switchToFullDuplexRelay();
           }
@@ -805,22 +857,6 @@ class VoiceCallRepository {
     final pc = await createPeerConnection(rtcConfig);
     activeCall._attachPeerConnection(pc);
 
-    for (final track in localStream.getAudioTracks()) {
-      await pc.addTrack(track, localStream);
-    }
-    if (isVideo) {
-      final videoTracks = localStream.getVideoTracks();
-      if (cameraActuallyOn && videoTracks.isNotEmpty) {
-        activeCall._videoSender = await pc.addTrack(videoTracks.first, localStream);
-      } else {
-        final transceiver = await pc.addTransceiver(
-          kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-          init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv),
-        );
-        activeCall._videoSender = transceiver.sender;
-      }
-    }
-
     bool answerPublished = false;
     final pendingLocalCandidates = <Map<String, dynamic>>[];
 
@@ -844,12 +880,42 @@ class VoiceCallRepository {
       }
     };
 
+    // CRITICAL Unified Plan order: apply caller's remote offer FIRST so local tracks
+    // bind directly to the offer's existing audio & video transceivers instead of
+    // creating mismatched extra m-lines!
     await pc.setRemoteDescription(
       RTCSessionDescription(
         offer['sdp'] as String?,
         offer['type'] as String?,
       ),
     );
+
+    for (final track in localStream.getAudioTracks()) {
+      await pc.addTrack(track, localStream);
+    }
+    if (isVideo) {
+      final videoTracks = localStream.getVideoTracks();
+      if (cameraActuallyOn && videoTracks.isNotEmpty) {
+        activeCall._videoSender =
+            await pc.addTrack(videoTracks.first, localStream);
+      } else {
+        // Keep the negotiated video transceiver as SendRecv so callee can enable camera later
+        final transceivers = await pc.getTransceivers();
+        RTCRtpTransceiver? existingVideo;
+        for (final t in transceivers) {
+          if (t.sender.track?.kind == 'video' ||
+              t.receiver.track?.kind == 'video') {
+            existingVideo = t;
+            break;
+          }
+        }
+        if (existingVideo != null) {
+          await existingVideo.setDirection(TransceiverDirection.SendRecv);
+          activeCall._videoSender = existingVideo.sender;
+        }
+      }
+    }
+
     final answer = await pc.createAnswer({
       'offerToReceiveAudio': true,
       'offerToReceiveVideo': isVideo,
@@ -907,7 +973,381 @@ class VoiceCallRepository {
     return activeCall;
   }
 
-  Future<void> declineCall(String callId) => updateCallStatus(callId, 'declined');
+  Future<void> declineCall(String callId, {String? groupId}) async {
+    await updateCallStatus(callId, 'declined');
+    if (groupId != null && groupId.isNotEmpty) {
+      await markGroupParticipantState(groupId: groupId, state: 'declined');
+    }
+  }
+
+  /// Updates the current user's independent participant state in an active group call
+  /// (`declined`, `missed`, `reconnecting`, `connected`, `left`, etc.) without interrupting others.
+  Future<void> markGroupParticipantState({
+    required String groupId,
+    required String state,
+  }) async {
+    try {
+      final uid = currentUid;
+      final groupRef = _db.collection('groups').doc(groupId);
+      await _db.runTransaction((tx) async {
+        final snap = await tx.get(groupRef);
+        if (!snap.exists || snap.data() == null) return;
+        final g = FriendGroup.fromFirestore(snap);
+        final active = g.activeCall;
+        if (active == null) return;
+        final states = Map<String, String>.from(active.participantStates);
+        states[uid] = state;
+        tx.update(groupRef, {
+          'activeCall': active.copyWith(participantStates: states).toMap(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateGroupParticipantMedia({
+    required String groupId,
+    bool? cameraOn,
+    bool? micMuted,
+  }) async {
+    try {
+      final uid = currentUid;
+      final groupRef = _db.collection('groups').doc(groupId);
+      await _db.runTransaction((tx) async {
+        final snap = await tx.get(groupRef);
+        if (!snap.exists || snap.data() == null) return;
+        final g = FriendGroup.fromFirestore(snap);
+        final active = g.activeCall;
+        if (active == null || !active.isOngoing) return;
+        final cams = Map<String, bool>.from(active.cameraOnByUid);
+        final mics = Map<String, bool>.from(active.micMutedByUid);
+        if (cameraOn != null) cams[uid] = cameraOn;
+        if (micMuted != null) mics[uid] = micMuted;
+        tx.update(groupRef, {
+          'activeCall': active
+              .copyWith(cameraOnByUid: cams, micMutedByUid: mics)
+              .toMap(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      });
+    } catch (_) {}
+  }
+
+  /// Upgrades an ongoing group voice call to support video on the SAME `callSessionId`.
+  Future<void> requestGroupVideoUpgrade({required String groupId}) async {
+    final uid = currentUid;
+    final groupRef = _db.collection('groups').doc(groupId);
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(groupRef);
+      if (!snap.exists || snap.data() == null) return;
+      final g = FriendGroup.fromFirestore(snap);
+      final active = g.activeCall;
+      if (active == null || !active.isOngoing) return;
+      tx.update(groupRef, {
+        'activeCall': active
+            .copyWith(
+              callType: 'video',
+              videoUpgradeRequestedBy: uid,
+            )
+            .toMap(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  /// Invites an additional authorized group member while slots (< 5) remain.
+  Future<void> inviteMemberToGroupCall({
+    required FriendGroup group,
+    required String targetUid,
+    required String myName,
+    required String myAvatar,
+    required bool isVideoCall,
+  }) async {
+    final myUid = currentUid;
+    if (!group.memberUids.contains(targetUid) || targetUid == myUid) return;
+    final groupRef = _db.collection('groups').doc(group.id);
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(groupRef);
+      if (!snap.exists || snap.data() == null) return;
+      final g = FriendGroup.fromFirestore(snap);
+      final active = g.activeCall;
+      if (active == null || !active.isOngoing) return;
+      if (active.isFull) {
+        throw Exception('This group call already has 5/5 participants.');
+      }
+      final invited = <String>[
+        ...active.invitedUids,
+        if (!active.invitedUids.contains(targetUid)) targetUid,
+      ];
+      final states = Map<String, String>.from(active.participantStates);
+      states[targetUid] = 'ringing';
+      tx.update(groupRef, {
+        'activeCall': active
+            .copyWith(
+              invitedUids: invited.take(5).toList(growable: false),
+              participantStates: states,
+            )
+            .toMap(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+
+    final targetName = group.memberNames[targetUid] ?? 'Group Member';
+    await _db.collection('calls').add({
+      'callerUid': myUid,
+      'calleeUid': targetUid,
+      'callerName': myName,
+      'callerAvatar': myAvatar,
+      'calleeName': targetName,
+      'groupId': group.id,
+      'groupName': group.name,
+      'callType': isVideoCall ? 'video' : 'voice',
+      'status': 'ringing',
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Starts or joins a 5-participant Group Video Call (adaptive WebRTC mesh).
+  /// Enforces the 5-participant limit atomically via Firestore Transaction!
+  Future<ActiveGroupVideoCall> startOrJoinGroupVideoCall({
+    required FriendGroup group,
+    required String myName,
+    required String myAvatar,
+    List<String>? selectedInviteeUids,
+    String? incomingAlertCallId,
+    bool initialCameraOn = true,
+    bool frontCamera = true,
+    String videoQuality = 'auto',
+  }) async {
+    final myUid = currentUid;
+    if (!group.memberUids.contains(myUid)) {
+      throw Exception('Only group members can join this group video call.');
+    }
+
+    final rtcConfig = await _loadRtcConfig();
+    final media = await _openCallMediaStream(
+      wantVideo: initialCameraOn,
+      frontCamera: frontCamera,
+      videoQuality: videoQuality == 'high' ? 'auto' : videoQuality,
+    );
+    final localStream = media.stream;
+    final cameraActuallyOn = initialCameraOn && media.cameraActive;
+
+    final localRenderer = RTCVideoRenderer();
+    await localRenderer.initialize();
+    if (cameraActuallyOn) {
+      localRenderer.srcObject = localStream;
+    }
+
+    final groupRef = _db.collection('groups').doc(group.id);
+    bool shouldRingInvitees = false;
+    late String sessionId;
+    List<String> inviteesToRing = const <String>[];
+    List<String> initialActiveUids = <String>[myUid];
+
+    try {
+      await _db.runTransaction((tx) async {
+        final snap = await tx.get(groupRef);
+        if (!snap.exists || snap.data() == null) {
+          throw Exception('This group no longer exists.');
+        }
+        final g = FriendGroup.fromFirestore(snap);
+        if (!g.memberUids.contains(myUid)) {
+          throw Exception('You are not authorized to join this group call.');
+        }
+        final currentCall = g.activeCall;
+        if (currentCall != null && currentCall.isOngoing) {
+          if (!currentCall.activeMemberUids.contains(myUid) &&
+              currentCall.activeMemberUids.length >=
+                  GroupActiveCall.maxParticipants) {
+            throw Exception(
+              'This group video call is full (5/5 participants).',
+            );
+          }
+          sessionId = currentCall.callSessionId;
+          final nextMembers = <String>[
+            ...currentCall.activeMemberUids,
+            if (!currentCall.activeMemberUids.contains(myUid)) myUid,
+          ];
+          initialActiveUids = nextMembers;
+          final states = Map<String, String>.from(currentCall.participantStates);
+          states[myUid] = 'connected';
+          final cams = Map<String, bool>.from(currentCall.cameraOnByUid);
+          cams[myUid] = cameraActuallyOn;
+          final mics = Map<String, bool>.from(currentCall.micMutedByUid);
+          mics[myUid] = false;
+          final updated = currentCall.copyWith(
+            status: 'active',
+            callType: 'video',
+            activeMemberUids: nextMembers,
+            participantStates: states,
+            cameraOnByUid: cams,
+            micMutedByUid: mics,
+          );
+          tx.update(groupRef, {
+            'activeCall': updated.toMap(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } else {
+          shouldRingInvitees = true;
+          sessionId = 'gvcall_${DateTime.now().millisecondsSinceEpoch}';
+          final eligibleOthers = (selectedInviteeUids ?? g.memberUids)
+              .where((u) => u != myUid && g.memberUids.contains(u))
+              .take(GroupActiveCall.maxParticipants - 1)
+              .toList(growable: false);
+          inviteesToRing = eligibleOthers;
+          final states = <String, String>{
+            myUid: 'connected',
+            for (final u in eligibleOthers) u: 'ringing',
+          };
+          final newCall = GroupActiveCall(
+            callSessionId: sessionId,
+            initiatorUid: myUid,
+            initiatorName: myName,
+            status: 'active',
+            activeMemberUids: [myUid],
+            callType: 'video',
+            hostUid: myUid,
+            invitedUids: [myUid, ...eligibleOthers],
+            participantStates: states,
+            cameraOnByUid: {myUid: cameraActuallyOn},
+            micMutedByUid: {myUid: false},
+          );
+          initialActiveUids = [myUid];
+          tx.update(groupRef, {
+            'activeCall': newCall.toMap(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      });
+    } catch (e) {
+      // Clean up opened media stream & renderer on failure (e.g. 5/5 full)
+      try {
+        localRenderer.srcObject = null;
+        await localRenderer.dispose();
+        for (final t in localStream.getTracks()) {
+          await t.stop();
+        }
+        await localStream.dispose();
+      } catch (_) {}
+      await _configureAndroidAudio(enabled: false);
+      rethrow;
+    }
+
+    if (incomingAlertCallId != null && incomingAlertCallId.isNotEmpty) {
+      await updateCallStatus(incomingAlertCallId, 'active');
+    }
+
+    if (shouldRingInvitees) {
+      for (final memberUid in inviteesToRing) {
+        final memberName = group.memberNames[memberUid] ?? 'Group Member';
+        try {
+          await _db.collection('calls').add({
+            'callerUid': myUid,
+            'calleeUid': memberUid,
+            'callerName': myName,
+            'callerAvatar': myAvatar,
+            'calleeName': memberName,
+            'groupId': group.id,
+            'groupName': group.name,
+            'callType': 'video',
+            'callerCameraOn': cameraActuallyOn,
+            'calleeCameraOn': true,
+            'status': 'ringing',
+            'createdAt': FieldValue.serverTimestamp(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } catch (_) {}
+      }
+    }
+
+    final handle = ActiveGroupVideoCall(
+      groupId: group.id,
+      callSessionId: sessionId,
+      myUid: myUid,
+      groupRef: groupRef,
+      rtcConfig: rtcConfig,
+      localStream: localStream,
+      localRenderer: localRenderer,
+      initialCameraOn: cameraActuallyOn,
+      initialFrontCamera: frontCamera,
+      videoQuality: videoQuality,
+      onLeaveRemote: () => _leaveGroupCallRemote(group.id, myUid),
+      onEndForEveryoneRemote: () => endGroupCallForEveryone(group.id),
+      onRestoreAudio: () => _configureAndroidAudio(enabled: false),
+      onRequestCameraPermission: requestCameraPermission,
+      onUpdateParticipantMedia: ({cameraOn, micMuted}) =>
+          updateGroupParticipantMedia(
+        groupId: group.id,
+        cameraOn: cameraOn,
+        micMuted: micMuted,
+      ),
+      onSetSpeaker: (speaker) async {
+        try {
+          await Helper.setSpeakerphoneOn(speaker);
+        } catch (_) {}
+        try {
+          await _audioChannel
+              .invokeMethod('setSpeakerphone', {'speaker': speaker});
+        } catch (_) {}
+      },
+    );
+    await handle.syncParticipants(initialActiveUids);
+    return handle;
+  }
+
+  /// Authorized host ends the group call for all participants immediately.
+  Future<void> endGroupCallForEveryone(String groupId) async {
+    final myUid = currentUid;
+    final groupRef = _db.collection('groups').doc(groupId);
+    try {
+      await _db.runTransaction((tx) async {
+        final snap = await tx.get(groupRef);
+        if (!snap.exists || snap.data() == null) return;
+        final g = FriendGroup.fromFirestore(snap);
+        final currentCall = g.activeCall;
+        if (currentCall == null) return;
+        final states = Map<String, String>.from(currentCall.participantStates);
+        for (final u in currentCall.activeMemberUids) {
+          states[u] = 'left';
+        }
+        tx.update(groupRef, {
+          'activeCall': currentCall
+              .copyWith(
+                status: 'ended',
+                activeMemberUids: const <String>[],
+                participantStates: states,
+              )
+              .toMap(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      });
+    } catch (_) {}
+
+    await _cancelPendingGroupRingingAlerts(groupId, myUid);
+  }
+
+  Future<void> _cancelPendingGroupRingingAlerts(
+    String groupId,
+    String uid,
+  ) async {
+    try {
+      final ringingDocs = await _db
+          .collection('calls')
+          .where('callerUid', isEqualTo: uid)
+          .get();
+      for (final doc in ringingDocs.docs) {
+        final d = doc.data();
+        if (d['groupId'] == groupId && d['status'] == 'ringing') {
+          await doc.reference.update({
+            'status': 'missed',
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+    } catch (_) {}
+  }
 
   Future<void> updateCallStatus(String callId, String status) async {
     try {
@@ -1039,27 +1479,38 @@ class VoiceCallRepository {
         final remaining = currentCall.activeMemberUids
             .where((m) => m != uid)
             .toList(growable: false);
+        final states = Map<String, String>.from(currentCall.participantStates);
+        states[uid] = 'left';
+        final cams = Map<String, bool>.from(currentCall.cameraOnByUid)
+          ..[uid] = false;
         if (remaining.isEmpty) {
           callEndedCompletely = true;
           tx.update(groupRef, {
-            'activeCall': GroupActiveCall(
-              callSessionId: currentCall.callSessionId,
-              initiatorUid: currentCall.initiatorUid,
-              initiatorName: currentCall.initiatorName,
-              status: 'ended',
-              activeMemberUids: const <String>[],
-            ).toMap(),
+            'activeCall': currentCall
+                .copyWith(
+                  status: 'ended',
+                  activeMemberUids: const <String>[],
+                  participantStates: states,
+                  cameraOnByUid: cams,
+                )
+                .toMap(),
             'updatedAt': FieldValue.serverTimestamp(),
           });
         } else {
+          // Host transfer: if the departing user was the host, transfer host to next member!
+          final nextHost = currentCall.effectiveHostUid == uid
+              ? remaining.first
+              : currentCall.effectiveHostUid;
           tx.update(groupRef, {
-            'activeCall': GroupActiveCall(
-              callSessionId: currentCall.callSessionId,
-              initiatorUid: currentCall.initiatorUid,
-              initiatorName: currentCall.initiatorName,
-              status: 'active',
-              activeMemberUids: remaining,
-            ).toMap(),
+            'activeCall': currentCall
+                .copyWith(
+                  status: 'active',
+                  hostUid: nextHost,
+                  activeMemberUids: remaining,
+                  participantStates: states,
+                  cameraOnByUid: cams,
+                )
+                .toMap(),
             'updatedAt': FieldValue.serverTimestamp(),
           });
         }
@@ -1068,21 +1519,7 @@ class VoiceCallRepository {
 
     // If the last member left the group call, cancel any pending ringing alerts for this group.
     if (callEndedCompletely) {
-      try {
-        final ringingDocs = await _db
-            .collection('calls')
-            .where('callerUid', isEqualTo: uid)
-            .get();
-        for (final doc in ringingDocs.docs) {
-          final d = doc.data();
-          if (d['groupId'] == groupId && d['status'] == 'ringing') {
-            await doc.reference.update({
-              'status': 'ended',
-              'updatedAt': FieldValue.serverTimestamp(),
-            });
-          }
-        }
-      } catch (_) {}
+      await _cancelPendingGroupRingingAlerts(groupId, uid);
     }
   }
 }
@@ -1117,6 +1554,13 @@ class ActiveVoiceCall {
         peerSpeaking = ValueNotifier<bool>(false),
         localCameraOn = ValueNotifier<bool>(initialCameraOn),
         remoteHasVideo = ValueNotifier<bool>(false),
+        remoteVideoDecoding = ValueNotifier<bool>(false),
+        remoteStreamRevision = ValueNotifier<int>(0),
+        mediaState = ValueNotifier<CallMediaConnectionState>(
+          isCaller
+              ? CallMediaConnectionState.ringing
+              : CallMediaConnectionState.connecting,
+        ),
         isFrontCamera = ValueNotifier<bool>(initialFrontCamera),
         videoFallbackAudioOnly = ValueNotifier<bool>(false);
 
@@ -1128,6 +1572,7 @@ class ActiveVoiceCall {
   bool isVideoCall;
   final DocumentReference<Map<String, dynamic>> callRef;
   MediaStream? localStream;
+  MediaStream? _remoteStream;
   final RTCVideoRenderer localRenderer;
   final RTCVideoRenderer remoteRenderer;
   final ValueNotifier<String> audioState;
@@ -1136,6 +1581,9 @@ class ActiveVoiceCall {
   final ValueNotifier<bool> peerSpeaking;
   final ValueNotifier<bool> localCameraOn;
   final ValueNotifier<bool> remoteHasVideo;
+  final ValueNotifier<bool> remoteVideoDecoding;
+  final ValueNotifier<int> remoteStreamRevision;
+  final ValueNotifier<CallMediaConnectionState> mediaState;
   final ValueNotifier<bool> isFrontCamera;
   final ValueNotifier<bool> videoFallbackAudioOnly;
   final Future<void> Function() onEndRemote;
@@ -1157,7 +1605,10 @@ class ActiveVoiceCall {
   String? _myPublishedRenegOfferSdp;
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _iceFallbackTimer;
+  Timer? _iceDisconnectGraceTimer;
+  Timer? _statsTimer;
   Timer? _peerSpeakingTimer;
+  int _lastInboundVideoBytes = 0;
   final Set<String> _playedChunkIds = <String>{};
 
   bool _muted = false;
@@ -1173,17 +1624,15 @@ class ActiveVoiceCall {
 
   void _addSub(StreamSubscription<dynamic> sub) => _subs.add(sub);
 
-  /// Attaches caller's local video track ONLY once the recipient accepts the call.
-  Future<void> _attachLocalVideoOnAccept() async {
-    if (_disposed || !isVideoCall) return;
-    if (!localCameraOn.value) return;
-    final sender = _videoSender;
-    final videoTracks = localStream?.getVideoTracks() ?? const [];
-    if (sender != null && videoTracks.isNotEmpty) {
-      try {
-        await sender.replaceTrack(videoTracks.first);
-        await applyVideoQuality(_videoQuality);
-      } catch (_) {}
+  /// Re-confirms renderer srcObject bindings (e.g., when restoring from minimize/PiP).
+  void rebindRenderers() {
+    if (_disposed) return;
+    if (localCameraOn.value && localStream != null) {
+      localRenderer.srcObject = localStream;
+    }
+    if (_remoteStream != null) {
+      remoteRenderer.srcObject = _remoteStream;
+      remoteStreamRevision.value++;
     }
   }
 
@@ -1412,22 +1861,61 @@ class ActiveVoiceCall {
 
   void _attachPeerConnection(RTCPeerConnection pc) {
     _pc = pc;
-    pc.onTrack = (RTCTrackEvent event) async {
-      if (event.streams.isNotEmpty) {
-        remoteRenderer.srcObject = event.streams.first;
+
+    remoteRenderer.onFirstFrameRendered = () {
+      if (_disposed) return;
+      remoteHasVideo.value = true;
+      remoteVideoDecoding.value = true;
+      if (isVideoCall) {
+        mediaState.value = CallMediaConnectionState.videoConnected;
+        audioState.value = CallMediaConnectionState.videoConnected.label;
       }
+      remoteStreamRevision.value++;
+    };
+
+    pc.onTrack = (RTCTrackEvent event) async {
+      if (_disposed) return;
+      // CRITICAL FIX: in Unified Plan WebRTC, `event.streams` can be EMPTY when
+      // a track is added/replaced via transceiver! Always ensure a real MediaStream
+      // holds the remote track and is assigned to `remoteRenderer.srcObject`.
+      MediaStream targetStream;
+      if (event.streams.isNotEmpty) {
+        targetStream = event.streams.first;
+      } else {
+        _remoteStream ??= await createLocalMediaStream('remote_$callId');
+        targetStream = _remoteStream!;
+        final existing = targetStream
+            .getTracks()
+            .any((t) => t.id == event.track.id);
+        if (!existing) {
+          await targetStream.addTrack(event.track);
+        }
+      }
+      _remoteStream = targetStream;
+
       if (event.track.kind == 'audio') {
         event.track.enabled = true;
+        remoteRenderer.srcObject ??= targetStream;
         try {
           await Helper.setVolume(1.0, event.track);
         } catch (_) {}
       } else if (event.track.kind == 'video') {
         event.track.enabled = true;
-        if (!_disposed) remoteHasVideo.value = true;
+        // Always re-bind remoteRenderer when a video track arrives so Android
+        // SurfaceTextureRenderer attaches to the video sink immediately!
+        remoteRenderer.srcObject = targetStream;
+        remoteHasVideo.value = true;
+        if (mediaState.value != CallMediaConnectionState.videoConnected) {
+          mediaState.value = CallMediaConnectionState.establishingVideo;
+          audioState.value = CallMediaConnectionState.establishingVideo.label;
+        }
+        remoteStreamRevision.value++;
       }
     };
 
     pc.onAddStream = (MediaStream stream) async {
+      if (_disposed) return;
+      _remoteStream = stream;
       remoteRenderer.srcObject = stream;
       for (final track in stream.getAudioTracks()) {
         track.enabled = true;
@@ -1436,7 +1924,11 @@ class ActiveVoiceCall {
         } catch (_) {}
       }
       if (stream.getVideoTracks().isNotEmpty && !_disposed) {
+        for (final vt in stream.getVideoTracks()) {
+          vt.enabled = true;
+        }
         remoteHasVideo.value = true;
+        remoteStreamRevision.value++;
       }
     };
 
@@ -1446,7 +1938,11 @@ class ActiveVoiceCall {
         return;
       }
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _iceDisconnectGraceTimer?.cancel();
         _markWebRtcConnected();
+      } else if (state ==
+          RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        _beginIceDisconnectGrace();
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
         switchToFullDuplexRelay();
       }
@@ -1460,12 +1956,19 @@ class ActiveVoiceCall {
       switch (state) {
         case RTCIceConnectionState.RTCIceConnectionStateConnected:
         case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+          _iceDisconnectGraceTimer?.cancel();
           _markWebRtcConnected();
           break;
         case RTCIceConnectionState.RTCIceConnectionStateChecking:
-          audioState.value = 'Connecting audio…';
+          mediaState.value = isVideoCall
+              ? CallMediaConnectionState.establishingVideo
+              : CallMediaConnectionState.connecting;
+          audioState.value = mediaState.value.label;
           break;
         case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
+          // Transient state on mobile networks — allow 6s recovery before fallback!
+          _beginIceDisconnectGrace();
+          break;
         case RTCIceConnectionState.RTCIceConnectionStateFailed:
           switchToFullDuplexRelay();
           break;
@@ -1475,23 +1978,136 @@ class ActiveVoiceCall {
     };
   }
 
+  void _beginIceDisconnectGrace() {
+    if (_disposed || _switchingToRelay) return;
+    mediaState.value = CallMediaConnectionState.reconnecting;
+    audioState.value = CallMediaConnectionState.reconnecting.label;
+    _iceDisconnectGraceTimer?.cancel();
+    _iceDisconnectGraceTimer = Timer(const Duration(seconds: 6), () async {
+      if (_disposed || _switchingToRelay) return;
+      final pc = _pc;
+      if (pc == null) return;
+      final st = pc.iceConnectionState;
+      if (st == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          st == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        _markWebRtcConnected();
+        return;
+      }
+      // Attempt ICE restart once if caller, otherwise fall back to audio-only relay
+      if (isCaller) {
+        try {
+          final offer = await pc.createOffer({
+            'iceRestart': true,
+            'offerToReceiveAudio': true,
+            'offerToReceiveVideo': isVideoCall,
+          });
+          await pc.setLocalDescription(offer);
+          _myPublishedRenegOfferSdp = offer.sdp;
+          await callRef.update({
+            'renegotiationOffer': {'sdp': offer.sdp, 'type': offer.type},
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+          // Give ICE restart 5 seconds before audio-only fallback
+          _iceDisconnectGraceTimer = Timer(const Duration(seconds: 5), () {
+            if (_disposed || _switchingToRelay) return;
+            final afterSt = _pc?.iceConnectionState;
+            if (afterSt != RTCIceConnectionState.RTCIceConnectionStateConnected &&
+                afterSt !=
+                    RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+              switchToFullDuplexRelay();
+            }
+          });
+          return;
+        } catch (_) {}
+      }
+      await switchToFullDuplexRelay();
+    });
+  }
+
   void _markWebRtcConnected() {
     if (_disposed || _switchingToRelay) return;
     _iceFallbackTimer?.cancel();
+    _iceDisconnectGraceTimer?.cancel();
     _everConnected = true;
     transportMode.value = VoiceTransportMode.webrtcLive;
-    audioState.value = 'Connected';
+    if (isVideoCall) {
+      mediaState.value = remoteVideoDecoding.value
+          ? CallMediaConnectionState.videoConnected
+          : CallMediaConnectionState.establishingVideo;
+    } else {
+      mediaState.value = CallMediaConnectionState.audioConnected;
+    }
+    audioState.value = mediaState.value.label;
+    _startWebRtcStatsMonitor();
   }
 
-  /// 4-second watchdog after peer answers (7s for video calls): if carrier CGNAT
-  /// prevents direct P2P WebRTC, silently switches to hands-free Full-Duplex Voice Relay!
+  /// Polls actual WebRTC `inbound-rtp` stats every 2 seconds to verify whether
+  /// remote video frames and audio bytes are genuinely being received & decoded!
+  void _startWebRtcStatsMonitor() {
+    _statsTimer?.cancel();
+    _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      final pc = _pc;
+      if (_disposed || pc == null) return;
+      try {
+        final reports = await pc.getStats();
+        int inboundVideoBytes = 0;
+        int inboundFramesDecoded = 0;
+        int inboundAudioBytes = 0;
+        for (final r in reports) {
+          if (r.type == 'inbound-rtp') {
+            final v = r.values;
+            final kind = (v['kind'] ?? v['mediaType'] ?? '').toString();
+            final bytes = int.tryParse('${v['bytesReceived'] ?? 0}') ?? 0;
+            if (kind == 'video') {
+              inboundVideoBytes += bytes;
+              inboundFramesDecoded +=
+                  int.tryParse('${v['framesDecoded'] ?? 0}') ?? 0;
+            } else if (kind == 'audio') {
+              inboundAudioBytes += bytes;
+            }
+          }
+        }
+        if (_disposed) return;
+        if (isVideoCall) {
+          final receivingVideo = inboundFramesDecoded > 0 ||
+              inboundVideoBytes > _lastInboundVideoBytes;
+          _lastInboundVideoBytes = inboundVideoBytes;
+          if (receivingVideo) {
+            if (!remoteVideoDecoding.value) {
+              remoteVideoDecoding.value = true;
+              remoteHasVideo.value = true;
+              remoteStreamRevision.value++;
+            }
+            if (mediaState.value != CallMediaConnectionState.videoConnected) {
+              mediaState.value = CallMediaConnectionState.videoConnected;
+              audioState.value = CallMediaConnectionState.videoConnected.label;
+            }
+          } else if (inboundAudioBytes > 0 &&
+              mediaState.value == CallMediaConnectionState.establishingVideo) {
+            mediaState.value = CallMediaConnectionState.audioConnected;
+            audioState.value = 'Audio connected • Connecting video…';
+          }
+        } else if (inboundAudioBytes > 0 &&
+            mediaState.value != CallMediaConnectionState.audioConnected) {
+          mediaState.value = CallMediaConnectionState.audioConnected;
+          audioState.value = CallMediaConnectionState.audioConnected.label;
+        }
+      } catch (_) {}
+    });
+  }
+
+  /// Watchdog after peer answers: 4s for voice, 12s for video (giving mobile
+  /// networks enough time for STUN/TURN + DTLS before audio-only fallback).
   void _onPeerAnswered() {
     if (_disposed) return;
     if (transportMode.value == VoiceTransportMode.connecting) {
-      audioState.value = isVideoCall ? 'Connecting video…' : 'Connecting audio…';
+      mediaState.value = isVideoCall
+          ? CallMediaConnectionState.establishingVideo
+          : CallMediaConnectionState.connecting;
+      audioState.value = mediaState.value.label;
     }
     _iceFallbackTimer?.cancel();
-    _iceFallbackTimer = Timer(Duration(seconds: isVideoCall ? 7 : 4), () {
+    _iceFallbackTimer = Timer(Duration(seconds: isVideoCall ? 12 : 4), () {
       if (!_disposed && transportMode.value == VoiceTransportMode.connecting) {
         switchToFullDuplexRelay();
       }
@@ -1508,18 +2124,25 @@ class ActiveVoiceCall {
     }
     _switchingToRelay = true;
     _iceFallbackTimer?.cancel();
+    _iceDisconnectGraceTimer?.cancel();
+    _statsTimer?.cancel();
     _everConnected = true;
 
     if (isVideoCall) {
       videoFallbackAudioOnly.value = true;
       localCameraOn.value = false;
       remoteHasVideo.value = false;
+      remoteVideoDecoding.value = false;
+      mediaState.value = CallMediaConnectionState.videoUnavailable;
+    } else {
+      mediaState.value = CallMediaConnectionState.audioConnected;
     }
 
     // Release WebRTC mic & camera stream so Android AudioRecord + Hardware AEC gets clean mic access.
     try {
       localRenderer.srcObject = null;
       remoteRenderer.srcObject = null;
+      _remoteStream = null;
       final stream = localStream;
       localStream = null;
       if (stream != null) {
@@ -1547,7 +2170,9 @@ class ActiveVoiceCall {
 
     if (_disposed) return;
     transportMode.value = VoiceTransportMode.fullDuplexRelay;
-    audioState.value = 'Connected';
+    audioState.value = isVideoCall
+        ? CallMediaConnectionState.videoUnavailable.label
+        : CallMediaConnectionState.audioConnected.label;
   }
 
   Future<dynamic> _handleNativeAudioCallback(MethodCall call) async {
@@ -1648,7 +2273,10 @@ class ActiveVoiceCall {
     if (_disposed) return;
     _disposed = true;
     _iceFallbackTimer?.cancel();
+    _iceDisconnectGraceTimer?.cancel();
+    _statsTimer?.cancel();
     _peerSpeakingTimer?.cancel();
+    mediaState.value = CallMediaConnectionState.ended;
     _audioChannel.setMethodCallHandler(null);
     for (final sub in _subs) {
       await sub.cancel();
@@ -1668,6 +2296,7 @@ class ActiveVoiceCall {
       remoteRenderer.srcObject = null;
       await remoteRenderer.dispose();
     } catch (_) {}
+    _remoteStream = null;
     try {
       final stream = localStream;
       localStream = null;
@@ -1687,6 +2316,9 @@ class ActiveVoiceCall {
     peerSpeaking.dispose();
     localCameraOn.dispose();
     remoteHasVideo.dispose();
+    remoteVideoDecoding.dispose();
+    remoteStreamRevision.dispose();
+    mediaState.dispose();
     isFrontCamera.dispose();
     videoFallbackAudioOnly.dispose();
   }

@@ -27,7 +27,7 @@ class AboutScreen extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Version 4.1.0 (Build 24)',
+            'Version 4.2.0 (Build 25)',
             textAlign: TextAlign.center,
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
@@ -39,13 +39,25 @@ class AboutScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'What’s New in Version 4.1',
+                    'What’s New in Version 4.2',
                     style: Theme.of(context)
                         .textTheme
                         .titleMedium
                         ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 10),
+                  const _Bullet(
+                    text: 'Fixed 1-to-1 Video Calling remote video rendering (Unified Plan SDP ordering, composite remote stream binding, real WebRTC RTP stats verification, ICE disconnect recovery & honest media state labels)',
+                  ),
+                  const _Bullet(
+                    text: 'Fixed Incoming Video & Voice Call notification tap navigation with a dedicated full-screen Incoming Call screen, server-fresh session validation, stale call handling, and duplicate-screen protection',
+                  ),
+                  const _Bullet(
+                    text: 'New 5-Participant Group Video Calling (Adaptive WebRTC Mesh) with 2/3/4/5 responsive video grids, Active Speaker / Equal Grid / Pinned layouts, independent participant states, Host Transfer & End Call for Everyone',
+                  ),
+                  const _Bullet(
+                    text: 'Group Voice-to-Video Call Upgrade on the same session, Minimized Group Video Floating Preview & Android PiP during gameplay, and Group Call History filter',
+                  ),
                   const _Bullet(
                     text: 'Redesigned Friends Hub with 3 dedicated swipeable sub-tabs: Friends (with live search & Shareable Code / Create Group), Recent Chats (WhatsApp-style pinned, muted, unread & typing indicators), and Recent Calls (unified Voice & Video history with filters)',
                   ),

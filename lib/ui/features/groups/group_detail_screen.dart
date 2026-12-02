@@ -20,6 +20,7 @@ import '../../core/widgets/live_user_avatar.dart';
 import '../../core/widgets/melow_avatar.dart';
 import '../../core/widgets/melow_logo.dart';
 import '../room/room_page.dart';
+import 'group_video_call_screen.dart';
 import 'group_voice_call_screen.dart';
 
 /// Friend Group Tournament & Group Chat Screen:
@@ -110,7 +111,9 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
 
   void _startOrJoinGroupVoiceCall(FriendGroup group, UserProfile me) {
     if (group.memberUids.length < 2) {
-      _snack('Wait for at least 1 friend to join the group before starting a group call.');
+      _snack(
+        'Wait for at least 1 friend to join the group before starting a group call.',
+      );
       return;
     }
     Navigator.push(
@@ -121,6 +124,95 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
           groupId: group.id,
           myName: me.nickname,
           myAvatar: me.avatarId,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _startOrJoinGroupVideoCall(
+    FriendGroup group,
+    UserProfile me,
+  ) async {
+    if (group.memberUids.length < 2) {
+      _snack(
+        'Wait for at least 1 friend to join the group before starting a group video call.',
+      );
+      return;
+    }
+    final active = group.activeCall;
+    if (active != null &&
+        active.isOngoing &&
+        active.isFull &&
+        !active.isMemberInCall(me.uid)) {
+      _snack('This group video call is already full (5/5 participants).');
+      return;
+    }
+
+    List<String>? selectedInvitees;
+    final otherMembers =
+        group.memberUids.where((u) => u != me.uid).toList(growable: false);
+    // If a group ever has > 5 members, let the caller select up to 4 additional participants
+    if ((active == null || !active.isOngoing) &&
+        otherMembers.length > GroupActiveCall.maxParticipants - 1) {
+      final chosen = <String>{};
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: const Text('Select up to 4 Participants'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final mUid in otherMembers)
+                    CheckboxListTile(
+                      value: chosen.contains(mUid),
+                      title: Text(group.memberNames[mUid] ?? 'Member'),
+                      onChanged: (v) {
+                        setDialogState(() {
+                          if (v == true) {
+                            if (chosen.length <
+                                GroupActiveCall.maxParticipants - 1) {
+                              chosen.add(mUid);
+                            }
+                          } else {
+                            chosen.remove(mUid);
+                          }
+                        });
+                      },
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: chosen.isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, true),
+                child: Text('Start (${chosen.length + 1}/5)'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      selectedInvitees = chosen.toList(growable: false);
+    }
+
+    if (!mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GroupVideoCallScreen(
+          services: widget.services,
+          groupId: group.id,
+          myName: me.nickname,
+          myAvatar: me.avatarId,
+          selectedInviteeUids: selectedInvitees,
         ),
       ),
     );
@@ -350,21 +442,39 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                         );
                       },
                     ),
-                    if (me != null)
+                    if (me != null) ...[
                       IconButton(
-                        tooltip: (group.activeCall?.isOngoing ?? false)
-                            ? 'Join Ongoing Group Voice Call'
-                            : 'Start Group Voice Call (Rings All Members)',
+                        tooltip: (group.activeCall?.isOngoing ?? false) &&
+                                (group.activeCall?.isVideoCall ?? false)
+                            ? 'Join Ongoing Group Video Call'
+                            : 'Start Group Video Call (Max 5)',
                         icon: Icon(
-                          (group.activeCall?.isOngoing ?? false)
+                          Icons.videocam_rounded,
+                          color: (group.activeCall?.isOngoing ?? false) &&
+                                  (group.activeCall?.isVideoCall ?? false)
+                              ? Colors.greenAccent
+                              : AppTheme.purpleAccent,
+                        ),
+                        onPressed: () => _startOrJoinGroupVideoCall(group, me),
+                      ),
+                      IconButton(
+                        tooltip: (group.activeCall?.isOngoing ?? false) &&
+                                !(group.activeCall?.isVideoCall ?? false)
+                            ? 'Join Ongoing Group Voice Call'
+                            : 'Start Group Voice Call (Max 5)',
+                        icon: Icon(
+                          (group.activeCall?.isOngoing ?? false) &&
+                                  !(group.activeCall?.isVideoCall ?? false)
                               ? Icons.phone_in_talk_rounded
                               : Icons.call_rounded,
-                          color: (group.activeCall?.isOngoing ?? false)
+                          color: (group.activeCall?.isOngoing ?? false) &&
+                                  !(group.activeCall?.isVideoCall ?? false)
                               ? Colors.greenAccent
                               : null,
                         ),
                         onPressed: () => _startOrJoinGroupVoiceCall(group, me),
                       ),
+                    ],
                     PopupMenuButton<String>(
                       onSelected: (action) async {
                         if (action == 'clear_chat') {
@@ -412,18 +522,27 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                     ListView(
                       padding: const EdgeInsets.all(16),
                       children: [
-                        // Live Active Group Call Banner (allows any member who left or hasn't joined yet to Join/Rejoin!)
+                        // Live Active Group Call Banner (Voice or Video; allows Join/Rejoin!)
                         if ((group.activeCall?.isOngoing ?? false) &&
                             me != null) ...[
                           Card(
-                            color: Colors.green.withValues(alpha: 0.18),
+                            color: (group.activeCall!.isVideoCall
+                                    ? AppTheme.purpleAccent
+                                    : Colors.green)
+                                .withValues(alpha: 0.18),
                             child: ListTile(
-                              leading: const Icon(
-                                Icons.phone_in_talk_rounded,
-                                color: Colors.green,
+                              leading: Icon(
+                                group.activeCall!.isVideoCall
+                                    ? Icons.videocam_rounded
+                                    : Icons.phone_in_talk_rounded,
+                                color: group.activeCall!.isVideoCall
+                                    ? AppTheme.purpleAccent
+                                    : Colors.green,
                               ),
                               title: Text(
-                                '🎙️ Group Voice Call Live (${group.activeCall!.activeMemberUids.length}/${group.memberUids.length} in call)',
+                                group.activeCall!.isVideoCall
+                                    ? '📹 Group Video Call Live (${group.activeCall!.activeMemberUids.length}/5 in call)'
+                                    : '🎙️ Group Voice Call Live (${group.activeCall!.activeMemberUids.length}/5 in call)',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w900,
                                 ),
@@ -436,16 +555,24 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                               ),
                               trailing: FilledButton.icon(
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: Colors.green,
+                                  backgroundColor: group.activeCall!.isVideoCall
+                                      ? AppTheme.purpleAccent
+                                      : Colors.green,
                                   foregroundColor: Colors.white,
                                 ),
-                                onPressed: () =>
-                                    _startOrJoinGroupVoiceCall(group, me),
-                                icon: const Icon(Icons.call_rounded, size: 16),
+                                onPressed: () => group.activeCall!.isVideoCall
+                                    ? _startOrJoinGroupVideoCall(group, me)
+                                    : _startOrJoinGroupVoiceCall(group, me),
+                                icon: Icon(
+                                  group.activeCall!.isVideoCall
+                                      ? Icons.videocam_rounded
+                                      : Icons.call_rounded,
+                                  size: 16,
+                                ),
                                 label: Text(
                                   group.activeCall!.isMemberInCall(uid)
                                       ? 'Open'
-                                      : 'Join Call',
+                                      : 'Join',
                                 ),
                               ),
                             ),

@@ -11,10 +11,12 @@ import '../../../main.dart';
 import '../../core/app_theme.dart';
 import '../../core/widgets/live_user_avatar.dart';
 import '../chat/friend_chat_screen.dart';
+import '../chat/incoming_call_screen.dart';
 import '../chat/video_call_screen.dart';
 import '../chat/voice_call_screen.dart';
 import '../friends/friends_page.dart';
 import '../groups/group_detail_screen.dart';
+import '../groups/group_video_call_screen.dart';
 import '../groups/group_voice_call_screen.dart';
 import '../home/home_page.dart';
 import '../leaderboard/leaderboard_page.dart';
@@ -51,6 +53,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   final Set<String> _notifiedRequestIds = <String>{};
   final Set<String> _notifiedChallengeIds = <String>{};
   final Set<String> _handledCallAnswerIds = <String>{};
+  String? _activeIncomingScreenCallId;
+  final ValueNotifier<int> _friendsSubTabNotifier = ValueNotifier<int>(0);
 
   // Compact In-App Message Banner state (Part B.15)
   String? _inAppBannerSender;
@@ -202,6 +206,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           }
           PushNotificationService.showCallNotification(
             callId: call.callId,
+            callerUid: call.callerUid,
             callerName: call.callerName,
             isGroupCall: call.isGroupCall,
             groupName: call.groupName,
@@ -330,20 +335,31 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           break;
         case 'view_call':
           if (widget.services.callController.hasActiveSession) {
-            widget.services.callController.expandCall();
-            if (widget.services.callController.isGroupCall &&
-                widget.services.callController.groupId != null) {
+            final ctrl = widget.services.callController;
+            if (ctrl.isCallScreenVisible) {
+              ctrl.expandCall();
+              return;
+            }
+            ctrl.expandCall();
+            if (ctrl.isGroupCall && ctrl.groupId != null) {
               nav.push(
                 MaterialPageRoute(
-                  builder: (_) => GroupVoiceCallScreen(
-                    services: widget.services,
-                    groupId: widget.services.callController.groupId!,
-                    myName: widget.services.callController.myName,
-                    myAvatar: widget.services.callController.myAvatar,
-                  ),
+                  builder: (_) => ctrl.isVideoCall
+                      ? GroupVideoCallScreen(
+                          services: widget.services,
+                          groupId: ctrl.groupId!,
+                          myName: ctrl.myName,
+                          myAvatar: ctrl.myAvatar,
+                        )
+                      : GroupVoiceCallScreen(
+                          services: widget.services,
+                          groupId: ctrl.groupId!,
+                          myName: ctrl.myName,
+                          myAvatar: ctrl.myAvatar,
+                        ),
                 ),
               );
-            } else if (widget.services.callController.isVideoCall) {
+            } else if (ctrl.isVideoCall) {
               nav.push(
                 MaterialPageRoute(
                   builder: (_) =>
@@ -402,22 +418,55 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     bool autoAnswer = true,
   }) async {
     if (callId.isEmpty) return;
-    if (widget.services.callController.isCallIdTerminal(callId)) return;
+    if (widget.services.callController.isCallIdTerminal(callId)) {
+      await PushNotificationService.cancelCallNotification(callId);
+      _showStaleCallMessageAndOpenHistory('This call has already ended.');
+      return;
+    }
     if (autoAnswer && !_handledCallAnswerIds.add(callId)) return;
 
     try {
-      await PushNotificationService.cancelCallNotification(callId);
-      final session = await widget.services.voiceCall.watchCall(callId).first;
-      if (!mounted || session == null) return;
-      if (session.isTerminal || (!session.isRinging && !session.isActive)) {
+      // CRITICAL FIX: fetch fresh from Firestore server (never rely on empty local cache!)
+      final session = await widget.services.voiceCall.getCallById(callId);
+      if (!mounted) return;
+      if (session == null ||
+          session.isTerminal ||
+          (!session.isRinging && !session.isActive)) {
+        await PushNotificationService.cancelCallNotification(callId);
+        _handledCallAnswerIds.remove(callId);
+        final msg = session?.status == 'missed'
+            ? 'Missed ${session!.isVideoCall ? 'video' : 'voice'} call from ${session.callerName}'
+            : 'This call has already ended.';
+        _showStaleCallMessageAndOpenHistory(msg);
         return;
       }
 
       if (!autoAnswer) {
-        // User tapped the notification body -> ensure MainShell shows the incoming call banner
+        // User tapped the incoming call notification body (or lock-screen full-screen intent)
+        // -> open full-screen IncomingCallScreen directly with caller details, Accept & Decline!
+        if (_activeIncomingScreenCallId == callId) return;
+        _activeIncomingScreenCallId = callId;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted) return;
+          final nav =
+              melowRootNavigatorKey.currentState ?? Navigator.of(context);
+          await nav.push(
+            MaterialPageRoute(
+              builder: (_) => IncomingCallScreen(
+                services: widget.services,
+                session: session,
+              ),
+            ),
+          );
+          if (_activeIncomingScreenCallId == callId) {
+            _activeIncomingScreenCallId = null;
+          }
+        });
         return;
       }
 
+      // User pressed "Accept" directly on the notification -> cancel notification & connect immediately!
+      await PushNotificationService.cancelCallNotification(callId);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final nav =
@@ -425,13 +474,21 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         if (session.isGroupCall && session.groupId != null) {
           nav.push(
             MaterialPageRoute(
-              builder: (_) => GroupVoiceCallScreen(
-                services: widget.services,
-                groupId: session.groupId!,
-                myName: session.calleeName,
-                myAvatar: 'astro',
-                incomingAlertCallId: session.callId,
-              ),
+              builder: (_) => session.isVideoCall
+                  ? GroupVideoCallScreen(
+                      services: widget.services,
+                      groupId: session.groupId!,
+                      myName: session.calleeName,
+                      myAvatar: 'astro',
+                      incomingAlertCallId: session.callId,
+                    )
+                  : GroupVoiceCallScreen(
+                      services: widget.services,
+                      groupId: session.groupId!,
+                      myName: session.calleeName,
+                      myAvatar: 'astro',
+                      incomingAlertCallId: session.callId,
+                    ),
             ),
           );
         } else if (session.isRinging) {
@@ -455,6 +512,15 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     }
   }
 
+  void _showStaleCallMessageAndOpenHistory(String msg) {
+    if (!mounted) return;
+    _goToTab(1);
+    _friendsSubTabNotifier.value = 2; // Recent Calls sub-tab
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appInForeground = state == AppLifecycleState.resumed;
@@ -476,6 +542,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _callNotifSub?.cancel();
     _friendReqNotifSub?.cancel();
     _challengeNotifSub?.cancel();
+    _friendsSubTabNotifier.dispose();
     super.dispose();
   }
 
@@ -499,7 +566,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         services: widget.services,
         onNavigateTab: _goToTab,
       ),
-      FriendsPage(key: ValueKey('friends_$uid'), services: widget.services),
+      FriendsPage(
+        key: ValueKey('friends_$uid'),
+        services: widget.services,
+        requestedSubTab: _friendsSubTabNotifier,
+      ),
       TrophiesPage(key: ValueKey('trophies_$uid'), services: widget.services),
       LeaderboardPage(key: ValueKey('ranks_$uid'), services: widget.services),
       ProfilePage(key: ValueKey('profile_$uid'), services: widget.services),
@@ -653,7 +724,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                                 ),
                                 Text(
                                   incoming.isGroupCall
-                                      ? 'Incoming group voice call…'
+                                      ? (incoming.isVideoCall
+                                          ? '📹 Incoming group video call…'
+                                          : 'Incoming group voice call…')
                                       : (incoming.isVideoCall
                                           ? '📹 Incoming video call…'
                                           : 'Incoming voice call…'),
@@ -675,12 +748,15 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                               PushNotificationService.cancelCallNotification(
                                 incoming.callId,
                               );
-                              widget.services.voiceCall
-                                  .declineCall(incoming.callId);
+                              widget.services.voiceCall.declineCall(
+                                incoming.callId,
+                                groupId: incoming.groupId,
+                              );
                             },
                           ),
                           IconButton.filled(
-                            tooltip: incoming.isVideoCall ? 'Accept Video' : 'Answer',
+                            tooltip:
+                                incoming.isVideoCall ? 'Accept Video' : 'Answer',
                             style: IconButton.styleFrom(
                               backgroundColor: Colors.green,
                             ),
@@ -698,13 +774,23 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                                 Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (_) => GroupVoiceCallScreen(
-                                      services: widget.services,
-                                      groupId: incoming.groupId!,
-                                      myName: incoming.calleeName,
-                                      myAvatar: 'astro',
-                                      incomingAlertCallId: incoming.callId,
-                                    ),
+                                    builder: (_) => incoming.isVideoCall
+                                        ? GroupVideoCallScreen(
+                                            services: widget.services,
+                                            groupId: incoming.groupId!,
+                                            myName: incoming.calleeName,
+                                            myAvatar: 'astro',
+                                            incomingAlertCallId:
+                                                incoming.callId,
+                                          )
+                                        : GroupVoiceCallScreen(
+                                            services: widget.services,
+                                            groupId: incoming.groupId!,
+                                            myName: incoming.calleeName,
+                                            myAvatar: 'astro',
+                                            incomingAlertCallId:
+                                                incoming.callId,
+                                          ),
                                   ),
                                 );
                               } else if (incoming.isVideoCall) {

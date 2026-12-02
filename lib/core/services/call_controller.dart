@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/group_repository.dart';
+import '../../data/repositories/group_video_call_engine.dart';
 import '../../data/repositories/voice_call_repository.dart';
 import '../../domain/models/group_models.dart';
 import '../../domain/models/social_models.dart';
@@ -57,7 +58,9 @@ class CallController extends ChangeNotifier {
   static const Duration disconnectGracePeriod = Duration(seconds: 15);
 
   CallLifecycleState _state = CallLifecycleState.idle;
+  CallMediaConnectionState _mediaState = CallMediaConnectionState.ended;
   bool _isMinimized = false;
+  bool _isCallScreenVisible = false;
   bool _isGroupCall = false;
   bool _isVideoCall = false;
   bool _isOutgoing = false;
@@ -91,6 +94,11 @@ class CallController extends ChangeNotifier {
 
   ActiveVoiceCall? _active1on1Call;
   ActiveGroupVoiceCall? _activeGroupCall;
+  ActiveGroupVideoCall? _activeGroupVideoCall;
+  int _groupConnectedCount = 0;
+  bool _groupEverHadMultiplePeers = false;
+  int? _soloWaitSecondsRemaining;
+  Timer? _soloWaitTimer;
   StreamSubscription<VoiceCallSession?>? _callDocSub;
   StreamSubscription<FriendGroup?>? _groupDocSub;
   Timer? _durationTimer;
@@ -103,6 +111,11 @@ class CallController extends ChangeNotifier {
   final Set<String> _terminalCallIds = <String>{};
 
   CallLifecycleState get state => _state;
+  CallMediaConnectionState get mediaState => _mediaState;
+  bool get isCallScreenVisible => _isCallScreenVisible;
+  void setCallScreenVisible(bool visible) {
+    _isCallScreenVisible = visible;
+  }
   bool get hasActiveSession =>
       _state != CallLifecycleState.idle &&
       _state != CallLifecycleState.ended &&
@@ -153,6 +166,9 @@ class CallController extends ChangeNotifier {
 
   ActiveVoiceCall? get active1on1Call => _active1on1Call;
   ActiveGroupVoiceCall? get activeGroupCall => _activeGroupCall;
+  ActiveGroupVideoCall? get activeGroupVideoCall => _activeGroupVideoCall;
+  int get groupConnectedCount => _groupConnectedCount;
+  int? get soloWaitSecondsRemaining => _soloWaitSecondsRemaining;
 
   String get formattedDuration {
     final m = (_elapsedSeconds ~/ 60).toString().padLeft(2, '0');
@@ -169,7 +185,7 @@ class CallController extends ChangeNotifier {
 
   void _syncNativePipState() {
     voiceCallRepository.setVideoCallPipState(
-      active: _isVideoCall && !_isGroupCall && hasActiveSession && !_isMinimized,
+      active: _isVideoCall && hasActiveSession && !_isMinimized,
       enabled: _pipEnabled,
     );
   }
@@ -184,6 +200,8 @@ class CallController extends ChangeNotifier {
   void expandCall() {
     if (!hasActiveSession) return;
     _isMinimized = false;
+    _active1on1Call?.rebindRenderers();
+    _activeGroupVideoCall?.rebindRenderers();
     _syncNativePipState();
     notifyListeners();
   }
@@ -534,13 +552,268 @@ class CallController extends ChangeNotifier {
     }
   }
 
+  /// Starts or joins a 5-participant Group Video Call (adaptive WebRTC mesh) managed centrally.
+  Future<void> startOrJoinGroupVideoCall({
+    required String groupId,
+    required String myName,
+    required String myAvatar,
+    List<String>? selectedInviteeUids,
+    String? incomingAlertCallId,
+    bool startWithCameraOn = true,
+    bool frontCamera = true,
+    String videoQuality = 'auto',
+    bool pipEnabled = true,
+  }) async {
+    if (_acceptInFlight) return;
+    if (incomingAlertCallId != null &&
+        _terminalCallIds.contains(incomingAlertCallId)) {
+      return;
+    }
+    if (hasActiveSession &&
+        _isGroupCall &&
+        _isVideoCall &&
+        _groupId == groupId) {
+      _isMinimized = false;
+      _activeGroupVideoCall?.rebindRenderers();
+      _syncNativePipState();
+      notifyListeners();
+      return;
+    }
+
+    _acceptInFlight = true;
+    try {
+      if (incomingAlertCallId != null && incomingAlertCallId.isNotEmpty) {
+        await PushNotificationService.cancelCallNotification(
+          incomingAlertCallId,
+        );
+      }
+      if (hasActiveSession) {
+        await endCall(notifyRemote: true);
+      }
+
+      final groupSnap = await groupRepository.watchGroup(groupId).first;
+      if (groupSnap == null) {
+        throw Exception('This group no longer exists.');
+      }
+
+      final wasAlreadyActive = groupSnap.activeCall?.isOngoing ?? false;
+
+      _isGroupCall = true;
+      _isVideoCall = true;
+      _isOutgoing = !wasAlreadyActive;
+      _isMinimized = false;
+      _groupId = groupId;
+      _callId = incomingAlertCallId ??
+          groupSnap.activeCall?.callSessionId ??
+          'gvcall_$groupId';
+      _peerUid = groupId;
+      _peerName = groupSnap.name;
+      _peerAvatar = 'astro';
+      _myName = myName;
+      _myAvatar = myAvatar;
+      _muted = false;
+      _cameraOn = startWithCameraOn;
+      _isFrontCamera = frontCamera;
+      _videoQuality = videoQuality;
+      _pipEnabled = pipEnabled;
+      _speakerOn = true;
+      _audioRoute = 'speaker';
+      _elapsedSeconds = 0;
+      _connectedAt = DateTime.now();
+      _groupConnectedCount = 1;
+      _groupEverHadMultiplePeers = false;
+      _soloWaitSecondsRemaining = null;
+      _connectionQuality = 3;
+      _mediaState = CallMediaConnectionState.establishingVideo;
+      _state = CallLifecycleState.connecting;
+      _statusLabel = 'Joining ${groupSnap.name} video call…';
+      notifyListeners();
+
+      _availableRoutes = await voiceCallRepository.getAvailableAudioRoutes();
+      final handle = await voiceCallRepository.startOrJoinGroupVideoCall(
+        group: groupSnap,
+        myName: myName,
+        myAvatar: myAvatar,
+        selectedInviteeUids: selectedInviteeUids,
+        incomingAlertCallId: incomingAlertCallId,
+        initialCameraOn: startWithCameraOn,
+        frontCamera: frontCamera,
+        videoQuality: videoQuality,
+      );
+
+      if (!wasAlreadyActive) {
+        try {
+          await groupRepository.sendGroupMessage(
+            groupId: groupId,
+            senderName: myName,
+            text:
+                '📹 $myName started a Group Video Call — tap Join Video to connect!',
+          );
+        } catch (_) {}
+      }
+
+      _activeGroupVideoCall = handle;
+      _cameraOn = handle.cameraOn;
+      _isFrontCamera = handle.isFrontCamera;
+      handle.addListener(_onGroupVideoHandleChanged);
+      _state = CallLifecycleState.connected;
+      _mediaState = CallMediaConnectionState.videoConnected;
+      _statusLabel = 'Connected • Group Video Call';
+      _startConnectedTimers();
+      _syncOngoingCallNotification();
+      _syncNativePipState();
+
+      _groupDocSub?.cancel();
+      _groupDocSub = groupRepository.watchGroup(groupId).listen((g) {
+        if (g == null) {
+          endCall(notifyRemote: false);
+          return;
+        }
+        final active = g.activeCall;
+        if (active == null || (!active.isOngoing && _elapsedSeconds > 2)) {
+          endCall(notifyRemote: false);
+          return;
+        }
+        _groupConnectedCount = active.activeMemberUids.length;
+        handle.syncParticipants(active.activeMemberUids);
+
+        // Solo waiting auto-termination: if others joined and then all left,
+        // wait 30 seconds for reconnect/rejoin before terminating automatically.
+        if (_groupConnectedCount >= 2) {
+          _groupEverHadMultiplePeers = true;
+          _soloWaitTimer?.cancel();
+          _soloWaitTimer = null;
+          _soloWaitSecondsRemaining = null;
+        } else if (_groupEverHadMultiplePeers &&
+            _groupConnectedCount <= 1 &&
+            _soloWaitTimer == null) {
+          _startSoloWaitingCountdown();
+        }
+        _syncOngoingCallNotification();
+        notifyListeners();
+      });
+
+      notifyListeners();
+    } catch (e) {
+      _state = CallLifecycleState.failed;
+      _statusLabel = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+      await Future<void>.delayed(const Duration(seconds: 2));
+      await _cleanupInternal(notifyRemote: false);
+    } finally {
+      _acceptInFlight = false;
+    }
+  }
+
+  void _onGroupVideoHandleChanged() {
+    final handle = _activeGroupVideoCall;
+    if (handle == null) return;
+    _cameraOn = handle.cameraOn;
+    _isFrontCamera = handle.isFrontCamera;
+    _muted = handle.muted;
+    _syncOngoingCallNotification();
+    notifyListeners();
+  }
+
+  void _startSoloWaitingCountdown() {
+    _soloWaitTimer?.cancel();
+    _soloWaitSecondsRemaining = 30;
+    notifyListeners();
+    _soloWaitTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!hasActiveSession || !_isGroupCall) {
+        t.cancel();
+        return;
+      }
+      final left = (_soloWaitSecondsRemaining ?? 1) - 1;
+      if (left <= 0) {
+        t.cancel();
+        _soloWaitTimer = null;
+        _soloWaitSecondsRemaining = null;
+        endCall(notifyRemote: true);
+      } else {
+        _soloWaitSecondsRemaining = left;
+        notifyListeners();
+      }
+    });
+  }
+
+  /// Requests upgrading an active Group Voice Call to Group Video on the SAME session!
+  Future<void> requestGroupVideoUpgrade() async {
+    final gid = _groupId;
+    if (!_isGroupCall || gid == null) return;
+    await voiceCallRepository.requestGroupVideoUpgrade(groupId: gid);
+  }
+
+  /// Transitions the current user from Group Voice Call into the upgraded Group Video Call
+  /// keeping the exact same `callSessionId` and without forcing other members' cameras on!
+  Future<void> joinUpgradedGroupVideo({
+    required bool enableMyCamera,
+    required bool frontCamera,
+    required String videoQuality,
+    required bool pipEnabled,
+  }) async {
+    final gid = _groupId;
+    if (!_isGroupCall || gid == null) return;
+    final prevGroupCall = _activeGroupCall;
+    _activeGroupCall = null;
+    if (prevGroupCall != null) {
+      // Stop local full-duplex relay cleanly WITHOUT removing user from group activeCall!
+      await prevGroupCall.leaveCall(notifyRemote: false);
+    }
+    await startOrJoinGroupVideoCall(
+      groupId: gid,
+      myName: _myName,
+      myAvatar: _myAvatar,
+      startWithCameraOn: enableMyCamera,
+      frontCamera: frontCamera,
+      videoQuality: videoQuality,
+      pipEnabled: pipEnabled,
+    );
+  }
+
+  Future<void> inviteGroupMemberToActiveCall(
+    FriendGroup group,
+    String targetUid,
+  ) async {
+    if (!_isGroupCall || !hasActiveSession) return;
+    await voiceCallRepository.inviteMemberToGroupCall(
+      group: group,
+      targetUid: targetUid,
+      myName: _myName,
+      myAvatar: _myAvatar,
+      isVideoCall: _isVideoCall,
+    );
+  }
+
+  /// Authorized host ends an active group voice/video call for every participant.
+  Future<void> endGroupCallForEveryone() async {
+    final gid = _groupId;
+    if (!_isGroupCall || gid == null) {
+      await endCall(notifyRemote: true);
+      return;
+    }
+    final gv = _activeGroupVideoCall;
+    _activeGroupVideoCall = null;
+    if (gv != null) {
+      gv.removeListener(_onGroupVideoHandleChanged);
+      await gv.leaveCall(notifyRemote: true, endForEveryone: true);
+    } else {
+      await voiceCallRepository.endGroupCallForEveryone(gid);
+    }
+    await _cleanupInternal(notifyRemote: false);
+  }
+
   void _attach1on1Listeners(ActiveVoiceCall handle) {
     _lastPeerActivityAt = DateTime.now();
+    _mediaState = handle.mediaState.value;
     handle.audioState.addListener(_on1on1AudioStateChanged);
     handle.transportMode.addListener(_on1on1AudioStateChanged);
     handle.peerSpeaking.addListener(_onPeerSpeakingChanged);
     handle.localCameraOn.addListener(_on1on1VideoStateChanged);
     handle.remoteHasVideo.addListener(_on1on1VideoStateChanged);
+    handle.remoteVideoDecoding.addListener(_on1on1VideoStateChanged);
+    handle.remoteStreamRevision.addListener(_on1on1VideoStateChanged);
+    handle.mediaState.addListener(_on1on1MediaStateChanged);
     handle.isFrontCamera.addListener(_on1on1VideoStateChanged);
     handle.videoFallbackAudioOnly.addListener(_on1on1VideoStateChanged);
 
@@ -670,6 +943,28 @@ class CallController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _on1on1MediaStateChanged() {
+    final handle = _active1on1Call;
+    if (handle == null) return;
+    _mediaState = handle.mediaState.value;
+    _statusLabel = handle.audioState.value;
+    if (_mediaState == CallMediaConnectionState.reconnecting) {
+      _connectionQuality = 1;
+      if (_state == CallLifecycleState.connected) {
+        _state = CallLifecycleState.reconnecting;
+      }
+    } else if (_mediaState == CallMediaConnectionState.videoConnected ||
+        _mediaState == CallMediaConnectionState.audioConnected) {
+      _connectionQuality = 3;
+      if (_state == CallLifecycleState.reconnecting) {
+        _state = CallLifecycleState.connected;
+      }
+    } else if (_mediaState == CallMediaConnectionState.videoUnavailable) {
+      _connectionQuality = 2;
+    }
+    notifyListeners();
+  }
+
   void _onPeerSpeakingChanged() {
     final handle = _active1on1Call;
     if (handle != null && handle.peerSpeaking.value) {
@@ -775,15 +1070,18 @@ class CallController extends ChangeNotifier {
   void _syncOngoingCallNotification() {
     final id = _callId;
     if (id == null || !isConnected) return;
+    final labelName = _isGroupCall && _groupConnectedCount > 0
+        ? '$_peerName ($_groupConnectedCount/5)'
+        : _peerName;
     PushNotificationService.showOngoingCallNotification(
       callId: id,
-      participantName: _peerName,
+      participantName: labelName,
       isMuted: _muted,
       connectedAtMs:
           (_connectedAt ?? DateTime.now()).millisecondsSinceEpoch,
       isGroupCall: _isGroupCall,
       groupId: _groupId,
-      isVideoCall: _isVideoCall && !_isGroupCall,
+      isVideoCall: _isVideoCall,
       isCameraOff: !_cameraOn,
     );
   }
@@ -792,11 +1090,19 @@ class CallController extends ChangeNotifier {
     _muted = !_muted;
     _active1on1Call?.setMuted(_muted);
     _activeGroupCall?.setMuted(_muted);
+    _activeGroupVideoCall?.setMuted(_muted);
     _syncOngoingCallNotification();
     notifyListeners();
   }
 
   Future<void> toggleCamera() async {
+    if (_isGroupCall && _activeGroupVideoCall != null) {
+      final actual = await _activeGroupVideoCall!.setCameraEnabled(!_cameraOn);
+      _cameraOn = actual;
+      _syncOngoingCallNotification();
+      notifyListeners();
+      return;
+    }
     final handle = _active1on1Call;
     if (handle == null || _isGroupCall) return;
     final desired = !_cameraOn;
@@ -808,6 +1114,13 @@ class CallController extends ChangeNotifier {
   }
 
   Future<void> switchCamera() async {
+    if (_isGroupCall && _activeGroupVideoCall != null) {
+      if (!_cameraOn) return;
+      await _activeGroupVideoCall!.switchCamera();
+      _isFrontCamera = _activeGroupVideoCall!.isFrontCamera;
+      notifyListeners();
+      return;
+    }
     final handle = _active1on1Call;
     if (handle == null || _isGroupCall || !_cameraOn) return;
     await handle.switchCamera();
@@ -821,6 +1134,7 @@ class CallController extends ChangeNotifier {
     }
     _videoQuality = quality;
     await _active1on1Call?.applyVideoQuality(quality);
+    await _activeGroupVideoCall?.setVideoQuality(quality);
     if (_callId != null && !_isGroupCall) {
       await voiceCallRepository.updateCallMediaState(
         callId: _callId!,
@@ -904,6 +1218,7 @@ class CallController extends ChangeNotifier {
     _audioRoute = _speakerOn ? 'speaker' : 'earpiece';
     await _active1on1Call?.setSpeakerphone(_speakerOn);
     await _activeGroupCall?.setSpeakerphone(_speakerOn);
+    await _activeGroupVideoCall?.setSpeakerphone(_speakerOn);
     await voiceCallRepository.setAudioRoute(_audioRoute);
     notifyListeners();
   }
@@ -913,6 +1228,7 @@ class CallController extends ChangeNotifier {
     _speakerOn = route == 'speaker';
     await _active1on1Call?.setSpeakerphone(_speakerOn);
     await _activeGroupCall?.setSpeakerphone(_speakerOn);
+    await _activeGroupVideoCall?.setSpeakerphone(_speakerOn);
     await voiceCallRepository.setAudioRoute(route);
     notifyListeners();
   }
@@ -1006,6 +1322,9 @@ class CallController extends ChangeNotifier {
       c1.peerSpeaking.removeListener(_onPeerSpeakingChanged);
       c1.localCameraOn.removeListener(_on1on1VideoStateChanged);
       c1.remoteHasVideo.removeListener(_on1on1VideoStateChanged);
+      c1.remoteVideoDecoding.removeListener(_on1on1VideoStateChanged);
+      c1.remoteStreamRevision.removeListener(_on1on1VideoStateChanged);
+      c1.mediaState.removeListener(_on1on1MediaStateChanged);
       c1.isFrontCamera.removeListener(_on1on1VideoStateChanged);
       c1.videoFallbackAudioOnly.removeListener(_on1on1VideoStateChanged);
       await c1.hangUp(notifyRemote: notifyRemote);
@@ -1017,8 +1336,23 @@ class CallController extends ChangeNotifier {
       await cg.leaveCall(notifyRemote: notifyRemote);
     }
 
+    final cgv = _activeGroupVideoCall;
+    _activeGroupVideoCall = null;
+    if (cgv != null) {
+      cgv.removeListener(_onGroupVideoHandleChanged);
+      await cgv.leaveCall(notifyRemote: notifyRemote);
+    }
+
+    _soloWaitTimer?.cancel();
+    _soloWaitTimer = null;
+    _soloWaitSecondsRemaining = null;
+    _groupConnectedCount = 0;
+    _groupEverHadMultiplePeers = false;
+
     _state = CallLifecycleState.idle;
+    _mediaState = CallMediaConnectionState.ended;
     _isMinimized = false;
+    _isCallScreenVisible = false;
     _isVideoCall = false;
     _cameraOn = false;
     _remoteCameraOn = false;

@@ -174,11 +174,12 @@ class MelowRealtimeAlertService : Service() {
                     val callId = doc.id
                     currentlyRinging.add(callId)
                     if (activeRingingCalls.add(callId)) {
+                        val callerUid = doc.getString("callerUid")
                         val callerName = doc.getString("callerName") ?: "Friend"
                         val groupId = doc.getString("groupId")
                         val groupName = doc.getString("groupName")
                         val isGroup = !groupId.isNullOrBlank()
-                        val isVideo = !isGroup && (doc.getString("callType") == "video")
+                        val isVideo = doc.getString("callType") == "video"
                         MelowNotificationHelper.showCallNotification(
                             context = this@MelowRealtimeAlertService,
                             callId = callId,
@@ -186,7 +187,8 @@ class MelowRealtimeAlertService : Service() {
                             isGroupCall = isGroup,
                             groupName = groupName,
                             groupId = groupId,
-                            isVideoCall = isVideo
+                            isVideoCall = isVideo,
+                            callerUid = callerUid
                         )
                     }
                 }

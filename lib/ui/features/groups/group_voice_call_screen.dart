@@ -6,6 +6,7 @@ import '../../../domain/models/group_models.dart';
 import '../../core/app_theme.dart';
 import '../../core/widgets/live_user_avatar.dart';
 import 'group_detail_screen.dart';
+import 'group_video_call_screen.dart';
 
 /// Multi-Participant Group Voice Call Screen (up to 5 members in a single call),
 /// powered by the centralized `CallController`:
@@ -35,12 +36,14 @@ class GroupVoiceCallScreen extends StatefulWidget {
 
 class _GroupVoiceCallScreenState extends State<GroupVoiceCallScreen> {
   bool _popping = false;
+  bool _dismissedVideoUpgradePrompt = false;
 
   CallController get _ctrl => widget.services.callController;
 
   @override
   void initState() {
     super.initState();
+    _ctrl.setCallScreenVisible(true);
     _ctrl.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _initGroupCall());
   }
@@ -71,8 +74,35 @@ class _GroupVoiceCallScreenState extends State<GroupVoiceCallScreen> {
 
   @override
   void dispose() {
+    _ctrl.setCallScreenVisible(false);
     _ctrl.removeListener(_onControllerChanged);
     super.dispose();
+  }
+
+  Future<void> _upgradeToGroupVideo({required bool enableMyCamera}) async {
+    if (_popping) return;
+    final prefs = widget.services.preferences;
+    await _ctrl.requestGroupVideoUpgrade();
+    await _ctrl.joinUpgradedGroupVideo(
+      enableMyCamera: enableMyCamera,
+      frontCamera: prefs.defaultFrontCamera,
+      videoQuality: prefs.effectiveVideoQuality,
+      pipEnabled: prefs.pipEnabled,
+    );
+    if (!mounted) return;
+    _popping = true;
+    await Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GroupVideoCallScreen(
+          services: widget.services,
+          groupId: widget.groupId,
+          myName: widget.myName,
+          myAvatar: widget.myAvatar,
+          initialCameraOnOverride: enableMyCamera,
+        ),
+      ),
+    );
   }
 
   void _minimizeGroupCall() {
@@ -404,6 +434,64 @@ class _GroupVoiceCallScreenState extends State<GroupVoiceCallScreen> {
                                 ),
                         ),
                         const SizedBox(height: 14),
+                        if ((activeCallState?.isVideoCall ?? false) &&
+                            !_dismissedVideoUpgradePrompt)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: AppTheme.darkSurface,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: AppTheme.purpleAccent,
+                                width: 1.4,
+                              ),
+                            ),
+                            child: Column(
+                              children: [
+                                const Text(
+                                  '📹 Video upgrade requested — join with video or stay audio-only!',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        onPressed: () => setState(
+                                          () =>
+                                              _dismissedVideoUpgradePrompt = true,
+                                        ),
+                                        child: const Text('Stay Audio'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: Colors.green,
+                                        ),
+                                        onPressed: () => _upgradeToGroupVideo(
+                                          enableMyCamera: !widget.services
+                                              .preferences.joinVideoCameraOff,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.videocam_rounded,
+                                          size: 16,
+                                        ),
+                                        label: const Text('Join Video'),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                           children: [
@@ -424,8 +512,17 @@ class _GroupVoiceCallScreenState extends State<GroupVoiceCallScreen> {
                               onTap: _ctrl.toggleSpeaker,
                             ),
                             _GroupCallControlButton(
+                              icon: Icons.videocam_rounded,
+                              label: 'Video',
+                              active: activeCallState?.isVideoCall ?? false,
+                              onTap: () => _upgradeToGroupVideo(
+                                enableMyCamera: !widget
+                                    .services.preferences.joinVideoCameraOff,
+                              ),
+                            ),
+                            _GroupCallControlButton(
                               icon: Icons.forum_rounded,
-                              label: 'Group Chat',
+                              label: 'Chat',
                               active: false,
                               onTap: _openGroupConversation,
                             ),

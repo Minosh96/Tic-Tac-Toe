@@ -26,9 +26,14 @@ import '../room/room_page.dart';
 ///   typing indicator, unread count badges, muted/pinned icons, delivery/read status, pin/mute/archive/clear)
 /// - Recent Calls (Unified Voice & Video call history with All/Missed/Voice/Video filters & quick call buttons)
 class FriendsPage extends StatefulWidget {
-  const FriendsPage({super.key, required this.services});
+  const FriendsPage({
+    super.key,
+    required this.services,
+    this.requestedSubTab,
+  });
 
   final AppServices services;
+  final ValueNotifier<int>? requestedSubTab;
 
   @override
   State<FriendsPage> createState() => _FriendsPageState();
@@ -53,6 +58,17 @@ class _FriendsPageState extends State<FriendsPage>
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(_onTabChanged);
+    widget.requestedSubTab?.addListener(_onExternalSubTabRequested);
+  }
+
+  void _onExternalSubTabRequested() {
+    final target = widget.requestedSubTab?.value;
+    if (target != null &&
+        target >= 0 &&
+        target < _tabController.length &&
+        _tabController.index != target) {
+      _tabController.animateTo(target);
+    }
   }
 
   void _onTabChanged() {
@@ -66,6 +82,7 @@ class _FriendsPageState extends State<FriendsPage>
 
   @override
   void dispose() {
+    widget.requestedSubTab?.removeListener(_onExternalSubTabRequested);
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     _searchCodeController.dispose();
