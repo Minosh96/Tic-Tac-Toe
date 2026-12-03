@@ -541,7 +541,7 @@ class _GroupVideoCallScreenState extends State<GroupVideoCallScreen> {
             else if (!isMe && camOn && peer != null)
               RTCVideoView(
                 peer.renderer,
-                key: ValueKey('grp_vid_${uid}_${peer.streamRevision}'),
+                key: ValueKey('grp_vid_$uid'),
                 objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
               )
             else

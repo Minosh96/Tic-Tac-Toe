@@ -313,7 +313,7 @@ class MainActivity : FlutterActivity() {
 
                 "setCommunicationAudio" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
-                    val speaker = call.argument<Boolean>("speaker") ?: true
+                    val speaker = call.argument<Boolean>("speaker") ?: false
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     if (enabled) {
                         am.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -328,7 +328,7 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "setSpeakerphone" -> {
-                    val speaker = call.argument<Boolean>("speaker") ?: true
+                    val speaker = call.argument<Boolean>("speaker") ?: false
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     am.mode = AudioManager.MODE_IN_COMMUNICATION
                     applySpeakerRouting(am, speaker)
@@ -336,7 +336,7 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "startFullDuplexRelay" -> {
-                    val speaker = call.argument<Boolean>("speaker") ?: true
+                    val speaker = call.argument<Boolean>("speaker") ?: false
                     val muted = call.argument<Boolean>("muted") ?: false
                     try {
                         startFullDuplexEngine(speaker, muted)

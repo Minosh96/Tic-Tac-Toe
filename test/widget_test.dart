@@ -526,14 +526,34 @@ void main() {
     );
   });
 
-  testWidgets('AboutScreen shows v4.2.0 branding and Melow Labs credit', (
+  test('v4.2.1 defaults voice calls to earpiece (speaker OFF) and shows in_call friends as Online', () {
+    final prefs = PreferencesController();
+    expect(prefs.defaultCallSpeaker, isFalse);
+
+    final onCallFriend = UserProfile(
+      uid: 'u_friend',
+      nickname: 'Chathuni',
+      avatarId: 'rocket',
+      preferredEmoji: '❌',
+      friendCode: 'MELOW1',
+      publicProfileEnabled: true,
+      leaderboardOptIn: true,
+      presenceStatus: 'in_call',
+      lastSeenAt: DateTime.now(),
+      showOnlineStatus: true,
+      showLastSeen: true,
+    );
+    expect(onCallFriend.formattedPresenceLabel, '🟢 Online');
+  });
+
+  testWidgets('AboutScreen shows v4.2.1 branding and Melow Labs credit', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
       MaterialApp(theme: AppTheme.dark(), home: const AboutScreen()),
     );
     expect(find.text('Melow Tic Tac Toe'), findsOneWidget);
-    expect(find.text('Version 4.2.0 (Build 25)'), findsOneWidget);
+    expect(find.text('Version 4.2.1 (Build 26)'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Developed at Melow Labs'),
       200,

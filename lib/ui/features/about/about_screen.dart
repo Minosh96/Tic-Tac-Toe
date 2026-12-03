@@ -27,7 +27,7 @@ class AboutScreen extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Version 4.2.0 (Build 25)',
+            'Version 4.2.1 (Build 26)',
             textAlign: TextAlign.center,
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
@@ -46,6 +46,12 @@ class AboutScreen extends StatelessWidget {
                         ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 10),
+                  const _Bullet(
+                    text: 'Fixed video call connection crashes (safe Android renderer teardown, stable video view keys & Unified Plan transceiver binding) and added built-in TURN relay support so 1-to-1 and Group Video Calls display remote video reliably over 4G/5G mobile data',
+                  ),
+                  const _Bullet(
+                    text: 'Fixed Group Voice & Group Video Call Firestore permissions, switched Voice Calls to answer in Earpiece mode (Speaker OFF) by default, and kept friends on calls showing as Online for privacy',
+                  ),
                   const _Bullet(
                     text: 'Fixed 1-to-1 Video Calling remote video rendering (Unified Plan SDP ordering, composite remote stream binding, real WebRTC RTP stats verification, ICE disconnect recovery & honest media state labels)',
                   ),
@@ -80,7 +86,7 @@ class AboutScreen extends StatelessWidget {
                     text: 'Advanced Messaging System with Delivery & Read Receipts (Single/Double/Blue ticks), Voice Messages with waveform & playback speed (1x/1.5x/2x), Reply, Edit, Reactions, Pin, Forward, Search, Typing Indicator, and Direct Reply from notifications',
                   ),
                   const _Bullet(
-                    text: 'Live User Presence (Online, In a game, In a voice call, Last seen) and dedicated Communication Settings',
+                    text: 'Live User Presence (Online, In a game, Last seen) and dedicated Communication Settings',
                   ),
                   const _Bullet(
                     text: 'WhatsApp-style background call & message notifications: incoming calls and messages ring and pop up even when your phone is locked or you are using another app, with direct Answer & Decline actions',

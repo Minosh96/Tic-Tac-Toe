@@ -548,9 +548,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                       children: [
                         RTCVideoView(
                           handle.remoteRenderer,
-                          key: ValueKey(
-                            'remote_vid_${handle.callId}_${handle.remoteStreamRevision.value}',
-                          ),
+                          key: ValueKey('remote_vid_${handle.callId}'),
                           objectFit:
                               RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                         ),
@@ -602,6 +600,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                   if (canShowLocalVideo) {
                     return RTCVideoView(
                       handle.localRenderer,
+                      key: ValueKey('local_vid_${handle.callId}'),
                       mirror: _ctrl.isFrontCamera,
                       objectFit:
                           RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
@@ -721,8 +720,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                     children: [
                       fullScreenLayer,
 
-                      // Draggable corner preview (shown once connected)
-                      if (isConnected)
+                      // Draggable corner preview (shown once connected and not in audio-only fallback)
+                      if (isConnected && !_ctrl.videoFallbackAudioOnly)
                         Positioned(
                           left: currentOffset.dx
                               .clamp(12.0, screenW - previewW - 12.0),
@@ -1060,13 +1059,18 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                                         },
                                       ),
                                       _VideoControlButton(
-                                        icon: _ctrl.cameraOn
+                                        icon: _ctrl.cameraOn &&
+                                                !_ctrl.videoFallbackAudioOnly
                                             ? Icons.videocam_rounded
                                             : Icons.videocam_off_rounded,
-                                        label: _ctrl.cameraOn
-                                            ? 'Cam On'
-                                            : 'Cam Off',
-                                        active: !_ctrl.cameraOn,
+                                        label: _ctrl.videoFallbackAudioOnly
+                                            ? 'Audio Only'
+                                            : (_ctrl.cameraOn
+                                                ? 'Cam On'
+                                                : 'Cam Off'),
+                                        active: !_ctrl.cameraOn &&
+                                            !_ctrl.videoFallbackAudioOnly,
+                                        disabled: _ctrl.videoFallbackAudioOnly,
                                         onTap: () {
                                           _scheduleControlsAutoHide();
                                           _ctrl.toggleCamera();
@@ -1075,7 +1079,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                                       _VideoControlButton(
                                         icon: Icons.cameraswitch_rounded,
                                         label: 'Flip',
-                                        disabled: !_ctrl.cameraOn,
+                                        disabled: !_ctrl.cameraOn ||
+                                            _ctrl.videoFallbackAudioOnly,
                                         onTap: () {
                                           _scheduleControlsAutoHide();
                                           _ctrl.switchCamera();

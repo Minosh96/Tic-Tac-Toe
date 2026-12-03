@@ -460,7 +460,7 @@ void main() {
         showOnlineStatus: true,
         showLastSeen: true,
       );
-      expect(onlineProfile.formattedPresenceLabel, '📞 In a voice call');
+      expect(onlineProfile.formattedPresenceLabel, '🟢 Online');
     });
   });
 }

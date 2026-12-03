@@ -153,7 +153,7 @@ class SettingsScreen extends StatelessWidget {
                           secondary: const Icon(Icons.circle_notifications_outlined),
                           title: const Text('Online Status Visibility'),
                           subtitle: const Text(
-                            'Allow friends to see when you are online, in a game, or in a call',
+                            'Allow friends to see when you are online or in a game',
                           ),
                           value: prefs.showOnlineStatus,
                           onChanged: (v) async {
@@ -207,7 +207,7 @@ class SettingsScreen extends StatelessWidget {
                           secondary: const Icon(Icons.speaker_phone_rounded),
                           title: const Text('Default Speakerphone on Voice Calls'),
                           subtitle: const Text(
-                            'Start 1-on-1 and Group voice calls with speakerphone on',
+                            'Off by default (earpiece); turn on to answer voice calls on speakerphone',
                           ),
                           value: prefs.defaultCallSpeaker,
                           onChanged: (v) => prefs.setDefaultCallSpeaker(v),
@@ -697,7 +697,7 @@ class SettingsScreen extends StatelessWidget {
                     child: ListTile(
                       leading: const Icon(Icons.info_outline_rounded),
                       title: const Text('About Melow Tic Tac Toe'),
-                      subtitle: const Text('Version 4.2.0 • Melow Labs'),
+                      subtitle: const Text('Version 4.2.1 • Melow Labs'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.push(
                         context,

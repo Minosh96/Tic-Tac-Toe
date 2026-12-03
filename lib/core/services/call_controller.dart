@@ -84,8 +84,8 @@ class CallController extends ChangeNotifier {
   bool _isInPipMode = false;
   bool _pipEnabled = true;
   bool _videoFallbackAudioOnly = false;
-  bool _speakerOn = true;
-  String _audioRoute = 'speaker'; // 'speaker' | 'earpiece' | 'bluetooth'
+  bool _speakerOn = false;
+  String _audioRoute = 'earpiece'; // 'speaker' | 'earpiece' | 'bluetooth'
   List<String> _availableRoutes = const ['speaker', 'earpiece'];
   int _elapsedSeconds = 0;
   DateTime? _connectedAt;
@@ -219,7 +219,7 @@ class CallController extends ChangeNotifier {
     required String callerName,
     required String callerAvatar,
     String? roomId,
-    bool defaultSpeaker = true,
+    bool defaultSpeaker = false,
     bool isVideoCall = false,
     bool startWithCameraOn = true,
     bool frontCamera = true,
@@ -289,6 +289,7 @@ class CallController extends ChangeNotifier {
         callerName: callerName,
         callerAvatar: callerAvatar,
         roomId: roomId,
+        defaultSpeaker: _speakerOn,
         isVideoCall: isVideoCall,
         initialCameraOn: startWithCameraOn,
         frontCamera: frontCamera,
@@ -352,7 +353,7 @@ class CallController extends ChangeNotifier {
     required VoiceCallSession session,
     String? myName,
     String? myAvatar,
-    bool defaultSpeaker = true,
+    bool defaultSpeaker = false,
     bool startWithCameraOn = true,
     bool frontCamera = true,
     String videoQuality = 'auto',
@@ -411,6 +412,7 @@ class CallController extends ChangeNotifier {
       _availableRoutes = await voiceCallRepository.getAvailableAudioRoutes();
       final handle = await voiceCallRepository.answerVoiceCall(
         session,
+        defaultSpeaker: _speakerOn,
         initialCameraOn: startWithCameraOn,
         frontCamera: frontCamera,
         videoQuality: videoQuality,
@@ -445,7 +447,7 @@ class CallController extends ChangeNotifier {
     required String myName,
     required String myAvatar,
     String? incomingAlertCallId,
-    bool defaultSpeaker = true,
+    bool defaultSpeaker = false,
   }) async {
     if (_acceptInFlight) return;
     if (incomingAlertCallId != null &&
@@ -504,6 +506,7 @@ class CallController extends ChangeNotifier {
         myName: myName,
         myAvatar: myAvatar,
         incomingAlertCallId: incomingAlertCallId,
+        defaultSpeaker: defaultSpeaker,
       );
 
       if (!wasAlreadyActive) {
@@ -1316,6 +1319,11 @@ class CallController extends ChangeNotifier {
 
     final c1 = _active1on1Call;
     _active1on1Call = null;
+    final cg = _activeGroupCall;
+    _activeGroupCall = null;
+    final cgv = _activeGroupVideoCall;
+    _activeGroupVideoCall = null;
+
     if (c1 != null) {
       c1.audioState.removeListener(_on1on1AudioStateChanged);
       c1.transportMode.removeListener(_on1on1AudioStateChanged);
@@ -1327,20 +1335,9 @@ class CallController extends ChangeNotifier {
       c1.mediaState.removeListener(_on1on1MediaStateChanged);
       c1.isFrontCamera.removeListener(_on1on1VideoStateChanged);
       c1.videoFallbackAudioOnly.removeListener(_on1on1VideoStateChanged);
-      await c1.hangUp(notifyRemote: notifyRemote);
     }
-
-    final cg = _activeGroupCall;
-    _activeGroupCall = null;
-    if (cg != null) {
-      await cg.leaveCall(notifyRemote: notifyRemote);
-    }
-
-    final cgv = _activeGroupVideoCall;
-    _activeGroupVideoCall = null;
     if (cgv != null) {
       cgv.removeListener(_onGroupVideoHandleChanged);
-      await cgv.leaveCall(notifyRemote: notifyRemote);
     }
 
     _soloWaitTimer?.cancel();
@@ -1349,6 +1346,8 @@ class CallController extends ChangeNotifier {
     _groupConnectedCount = 0;
     _groupEverHadMultiplePeers = false;
 
+    // Reset controller UI state and notify FIRST so VideoCallScreen / GroupVideoCallScreen
+    // unmount all RTCVideoView widgets cleanly BEFORE native RTCVideoRenderer.dispose() runs!
     _state = CallLifecycleState.idle;
     _mediaState = CallMediaConnectionState.ended;
     _isMinimized = false;
@@ -1367,5 +1366,15 @@ class CallController extends ChangeNotifier {
     _connectedAt = null;
     _statusLabel = '';
     notifyListeners();
+
+    if (c1 != null) {
+      await c1.hangUp(notifyRemote: notifyRemote);
+    }
+    if (cg != null) {
+      await cg.leaveCall(notifyRemote: notifyRemote);
+    }
+    if (cgv != null) {
+      await cgv.leaveCall(notifyRemote: notifyRemote);
+    }
   }
 }

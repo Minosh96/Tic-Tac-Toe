@@ -4,13 +4,14 @@
       "anonymous": true
     }
   },
-  "firestore": {
-    "rules": "firestore.rules",
-    "indexes": "firestore.indexes.json",
-    "edition": "enterprise",
-    "database": "melow-game",
-    "location": "asia-south1"
-  },
+  "firestore": [
+    {
+      "database": "melow-game",
+      "location": "asia-south1",
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
+    }
+  ],
   "functions": [
     {
       "source": "functions",

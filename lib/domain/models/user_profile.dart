@@ -85,7 +85,7 @@ class UserProfile {
         case 'in_game':
           return '🎮 In a game';
         case 'in_call':
-          return '📞 In a voice call';
+          return '🟢 Online';
         case 'busy':
           return '⛔ Busy';
         default:

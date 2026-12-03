@@ -99,9 +99,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     await PushNotificationService.startBackgroundKeepAlive(uid: uid);
     if (!mounted) return;
 
-    // Update user presence to Online
+    // Update user presence to Online (never expose in-call status to other users)
     widget.services.profile.updatePresenceStatus(
-      widget.services.callController.hasActiveSession ? 'in_call' : 'online',
+      'online',
       showOnlineStatus: widget.services.preferences.showOnlineStatus,
       showLastSeen: widget.services.preferences.showLastSeen,
     );
@@ -525,9 +525,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appInForeground = state == AppLifecycleState.resumed;
     if (_appInForeground) {
-      widget.services.profile.updatePresenceStatus(
-        widget.services.callController.hasActiveSession ? 'in_call' : 'online',
-      );
+      widget.services.profile.updatePresenceStatus('online');
     }
   }
 

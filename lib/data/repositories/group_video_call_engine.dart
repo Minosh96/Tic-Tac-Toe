@@ -32,10 +32,12 @@ class GroupRemotePeer {
   Future<void> dispose() async {
     if (disposed) return;
     disposed = true;
+    hasVideo = false;
     for (final s in subs) {
       await s.cancel();
     }
     subs.clear();
+    await Future<void>.delayed(const Duration(milliseconds: 90));
     try {
       renderer.srcObject = null;
       await renderer.dispose();
@@ -410,22 +412,39 @@ class ActiveGroupVideoCall extends ChangeNotifier {
                 ),
               );
               if (stream != null) {
-                for (final at in stream.getAudioTracks()) {
-                  await pc.addTrack(at, stream);
-                }
-                final vts = stream.getVideoTracks();
-                if (_cameraOn && vts.isNotEmpty) {
-                  peer.videoSender = await pc.addTrack(vts.first, stream);
-                } else {
-                  final transceivers = await pc.getTransceivers();
-                  for (final t in transceivers) {
-                    if (t.sender.track?.kind == 'video' ||
-                        t.receiver.track?.kind == 'video') {
-                      await t.setDirection(TransceiverDirection.SendRecv);
-                      peer.videoSender = t.sender;
-                      break;
-                    }
+                final transceivers = await pc.getTransceivers();
+                RTCRtpTransceiver? existingAudio;
+                RTCRtpTransceiver? existingVideo;
+                for (final t in transceivers) {
+                  final kind = t.receiver.track?.kind ?? t.sender.track?.kind;
+                  if (kind == 'audio' && existingAudio == null) {
+                    existingAudio = t;
+                  } else if (kind == 'video' && existingVideo == null) {
+                    existingVideo = t;
                   }
+                }
+
+                final ats = stream.getAudioTracks();
+                if (ats.isNotEmpty) {
+                  if (existingAudio != null) {
+                    await existingAudio
+                        .setDirection(TransceiverDirection.SendRecv);
+                    await existingAudio.sender.replaceTrack(ats.first);
+                  } else {
+                    await pc.addTrack(ats.first, stream);
+                  }
+                }
+
+                final vts = stream.getVideoTracks();
+                if (existingVideo != null) {
+                  await existingVideo
+                      .setDirection(TransceiverDirection.SendRecv);
+                  if (_cameraOn && vts.isNotEmpty) {
+                    await existingVideo.sender.replaceTrack(vts.first);
+                  }
+                  peer.videoSender = existingVideo.sender;
+                } else if (_cameraOn && vts.isNotEmpty) {
+                  peer.videoSender = await pc.addTrack(vts.first, stream);
                 }
               }
 
@@ -609,6 +628,18 @@ class ActiveGroupVideoCall extends ChangeNotifier {
   Future<bool> setCameraEnabled(bool enabled) async {
     if (_disposed) return false;
     if (!enabled) {
+      _cameraOn = false;
+      if (!_disposed) notifyListeners();
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      if (_disposed) return false;
+      try {
+        localRenderer.srcObject = null;
+      } catch (_) {}
+      for (final peer in _peers.values) {
+        try {
+          await peer.videoSender?.replaceTrack(null);
+        } catch (_) {}
+      }
       final stream = localStream;
       if (stream != null) {
         for (final t in List<MediaStreamTrack>.from(stream.getVideoTracks())) {
@@ -619,15 +650,7 @@ class ActiveGroupVideoCall extends ChangeNotifier {
           } catch (_) {}
         }
       }
-      localRenderer.srcObject = null;
-      for (final peer in _peers.values) {
-        try {
-          await peer.videoSender?.replaceTrack(null);
-        } catch (_) {}
-      }
-      _cameraOn = false;
       await onUpdateParticipantMedia(cameraOn: false);
-      if (!_disposed) notifyListeners();
       return false;
     }
 
@@ -728,13 +751,18 @@ class ActiveGroupVideoCall extends ChangeNotifier {
   }) async {
     if (_disposed) return;
     _disposed = true;
+    _cameraOn = false;
     _statsTimer?.cancel();
     _statsTimer = null;
 
-    for (final peer in _peers.values) {
+    // Allow any active RTCVideoView tiles to unmount before disposing native renderers.
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+
+    final peersCopy = List<GroupRemotePeer>.from(_peers.values);
+    _peers.clear();
+    for (final peer in peersCopy) {
       await peer.dispose();
     }
-    _peers.clear();
 
     try {
       localRenderer.srcObject = null;

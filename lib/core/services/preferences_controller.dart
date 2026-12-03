@@ -34,7 +34,7 @@ class PreferencesController extends ChangeNotifier {
   static const _kShowLastSeen = 'melow_show_last_seen';
   static const _kMessagePreview = 'melow_message_preview';
   static const _kInGameBanners = 'melow_in_game_banners';
-  static const _kDefaultCallSpeaker = 'melow_default_call_speaker';
+  static const _kDefaultCallSpeaker = 'melow_default_call_speaker_v2';
   static const _kCallVibration = 'melow_call_vibration';
   static const _kMessageVibration = 'melow_message_vibration';
   static const _kWhoCanCallMe = 'melow_who_can_call_me';
@@ -60,7 +60,7 @@ class PreferencesController extends ChangeNotifier {
   bool _showLastSeen = true;
   bool _messagePreviewEnabled = true;
   bool _inGameMessageBanners = true;
-  bool _defaultCallSpeaker = true;
+  bool _defaultCallSpeaker = false;
   bool _callVibrationEnabled = true;
   bool _messageVibrationEnabled = true;
   String _whoCanCallMe = 'friends'; // 'everyone' | 'friends' | 'nobody'
@@ -128,7 +128,7 @@ class PreferencesController extends ChangeNotifier {
       _showLastSeen = sp.getBool(_kShowLastSeen) ?? true;
       _messagePreviewEnabled = sp.getBool(_kMessagePreview) ?? true;
       _inGameMessageBanners = sp.getBool(_kInGameBanners) ?? true;
-      _defaultCallSpeaker = sp.getBool(_kDefaultCallSpeaker) ?? true;
+      _defaultCallSpeaker = sp.getBool(_kDefaultCallSpeaker) ?? false;
       _callVibrationEnabled = sp.getBool(_kCallVibration) ?? true;
       _messageVibrationEnabled = sp.getBool(_kMessageVibration) ?? true;
       _whoCanCallMe = sp.getString(_kWhoCanCallMe) ?? 'friends';
