@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model — Melow Tic Tac Toe v4.2.1
+// Assumed Data Model — Melow Tic Tac Toe v4.2.2
 // ===============================================================
 //
 // Collection: rooms/{roomId}
@@ -271,7 +271,7 @@ rules_version = '2';
 //   - creatorUid: string (required, 1..128, == auth.uid on create, immutable)
 //   - hostFriendCode: string (optional, nullable, 0..12)
 //   - maxMembers: int (optional, nullable, 2..5)
-//   - memberUids: list<string> (required, size 1..5 && <= maxMembers, each string 1..128)
+//   - memberUids: list<string> (required, size 1..5 && <= maxMembers)
 //   - memberNames: map (required, size <= 10)
 //   - memberAvatars: map (required, size <= 10)
 //   - tournamentStatus: string (required, 'active' | 'final_ready' | 'completed')
@@ -283,15 +283,15 @@ rules_version = '2';
 //   - fixtures: list (optional, nullable, size <= 15)
 //   - activeMatch: map (optional, nullable, size <= 15)
 //   - activeCall: map (optional, nullable; strictly validated by isValidGroupActiveCall,
-//     only existing group members may mutate):
+//     only existing group members/creator may mutate via dedicated fast-path or member update):
 //     - callSessionId: string (required, 1..128)
 //     - initiatorUid: string (required, 1..128)
 //     - initiatorName: string (required key, nullable, 0..40)
 //     - status: string (required, 'active' | 'ended')
-//     - activeMemberUids: list<string> (required, <= 5 UIDs, each 1..128)
+//     - activeMemberUids: list (required, size <= 5)
 //     - callType: string (optional, nullable, 'voice' | 'video')
 //     - hostUid: string (optional, nullable, 0..128)
-//     - invitedUids: list<string> (optional, nullable, <= 5 UIDs, each 1..128)
+//     - invitedUids: list (optional, nullable, size <= 5)
 //     - participantStates: map (optional, nullable, size <= 10)
 //     - cameraOnByUid: map (optional, nullable, size <= 10)
 //     - micMutedByUid: map (optional, nullable, size <= 10)
@@ -427,12 +427,6 @@ service cloud.firestore {
         (val.size() < 5 || isStringLen(val[4], 1, 128));
     }
 
-    function isValidGroupMemberUids(val) {
-      return val is list &&
-        val.size() >= 1 &&
-        isValidUidListMax5(val);
-    }
-
     function isOptionalNullableBoundedMap(data, field, maxSize) {
       return !(field in data) ||
         data[field] == null ||
@@ -466,13 +460,13 @@ service cloud.firestore {
     }
 
     function isOptionalNullableSdpMap(data, field) {
-      return !(field in data) ||
-        data[field] == null || (
-          data[field] is map &&
-          data[field].keys().hasOnly(['type', 'sdp']) &&
-          isOptionalNullableString(data[field], 'type', 1, 32) &&
-          isOptionalNullableString(data[field], 'sdp', 0, 32768)
-        );
+      let m = data.get(field, null);
+      return m == null || (
+        m is map &&
+        m.keys().hasOnly(['type', 'sdp']) &&
+        (m.get('type', null) == null || (m.type is string && m.type.size() > 0 && m.type.size() <= 32)) &&
+        (m.get('sdp', null) == null || (m.sdp is string && m.sdp.size() <= 32768))
+      );
     }
 
     function isRoomMember(d) {
@@ -1013,37 +1007,46 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         d.keys().hasAll(['callerUid', 'calleeUid', 'callerName', 'status', 'createdAt']) &&
-        isStringLen(d.callerUid, 1, 128) &&
-        isStringLen(d.calleeUid, 1, 128) &&
+        d.callerUid is string && d.callerUid.size() > 0 && d.callerUid.size() <= 128 &&
+        d.calleeUid is string && d.calleeUid.size() > 0 && d.calleeUid.size() <= 128 &&
         d.calleeUid != d.callerUid &&
-        isStringLen(d.callerName, 1, 40) &&
-        isOptionalNullableString(d, 'callerAvatar', 0, 32) &&
-        isOptionalNullableString(d, 'calleeName', 0, 40) &&
-        isOptionalNullableString(d, 'calleeAvatar', 0, 32) &&
-        isOptionalNullableString(d, 'roomId', 0, 6) &&
-        isOptionalNullableString(d, 'groupId', 0, 64) &&
-        isOptionalNullableString(d, 'groupName', 0, 40) &&
+        d.callerName is string && d.callerName.size() > 0 && d.callerName.size() <= 40 &&
+        (d.get('callerAvatar', null) == null || (d.callerAvatar is string && d.callerAvatar.size() <= 32)) &&
+        (d.get('calleeName', null) == null || (d.calleeName is string && d.calleeName.size() <= 40)) &&
+        (d.get('calleeAvatar', null) == null || (d.calleeAvatar is string && d.calleeAvatar.size() <= 32)) &&
+        (d.get('roomId', null) == null || (d.roomId is string && d.roomId.size() <= 6)) &&
+        (d.get('groupId', null) == null || (d.groupId is string && d.groupId.size() <= 64)) &&
+        (d.get('groupName', null) == null || (d.groupName is string && d.groupName.size() <= 40)) &&
         d.status in ['initiated', 'ringing', 'accepted', 'connecting', 'active', 'reconnecting', 'ended', 'declined', 'cancelled', 'missed', 'busy', 'failed'] &&
-        (!('callType' in d) || d.callType == null || d.callType in ['voice', 'video']) &&
-        isOptionalNullableBool(d, 'callerCameraOn') &&
-        isOptionalNullableBool(d, 'calleeCameraOn') &&
-        isOptionalNullableBool(d, 'callerMicMuted') &&
-        isOptionalNullableBool(d, 'calleeMicMuted') &&
-        (!('videoUpgradeState' in d) || d.videoUpgradeState == null || d.videoUpgradeState in ['none', 'requested', 'accepted', 'declined']) &&
-        (!('videoUpgradeRequesterUid' in d) || d.videoUpgradeRequesterUid == null || (
-          isStringLen(d.videoUpgradeRequesterUid, 1, 128) &&
-          (d.videoUpgradeRequesterUid == d.callerUid || d.videoUpgradeRequesterUid == d.calleeUid)
+        (d.get('callType', null) == null || d.callType in ['voice', 'video']) &&
+        (d.get('callerCameraOn', null) == null || d.callerCameraOn is bool) &&
+        (d.get('calleeCameraOn', null) == null || d.calleeCameraOn is bool) &&
+        (d.get('callerMicMuted', null) == null || d.callerMicMuted is bool) &&
+        (d.get('calleeMicMuted', null) == null || d.calleeMicMuted is bool) &&
+        (d.get('videoUpgradeState', null) == null || d.videoUpgradeState in ['none', 'requested', 'accepted', 'declined']) &&
+        (d.get('videoUpgradeRequesterUid', null) == null || (
+          d.videoUpgradeRequesterUid == d.callerUid || d.videoUpgradeRequesterUid == d.calleeUid
         )) &&
-        (!('videoQuality' in d) || d.videoQuality == null || d.videoQuality in ['auto', 'data_saver', 'high']) &&
+        (d.get('videoQuality', null) == null || d.videoQuality in ['auto', 'data_saver', 'high']) &&
         isOptionalNullableSdpMap(d, 'offer') &&
         isOptionalNullableSdpMap(d, 'answer') &&
         isOptionalNullableSdpMap(d, 'renegotiationOffer') &&
         isOptionalNullableSdpMap(d, 'renegotiationAnswer') &&
-        (!('durationSeconds' in d) || d.durationSeconds == null || isNonNegInt(d.durationSeconds, 86400)) &&
-        isOptionalNullableTimestamp(d, 'callerHeartbeatAt') &&
-        isOptionalNullableTimestamp(d, 'calleeHeartbeatAt') &&
+        (d.get('durationSeconds', null) == null || (d.durationSeconds is int && d.durationSeconds >= 0 && d.durationSeconds <= 86400)) &&
+        (d.get('callerHeartbeatAt', null) == null || d.callerHeartbeatAt is timestamp) &&
+        (d.get('calleeHeartbeatAt', null) == null || d.calleeHeartbeatAt is timestamp) &&
         d.createdAt is timestamp &&
-        isOptionalNullableTimestamp(d, 'updatedAt');
+        (d.get('updatedAt', null) == null || d.updatedAt is timestamp);
+    }
+
+    function isValidCallUpdatePermissions(prev, next) {
+      let changed = next.diff(prev).affectedKeys();
+      return !changed.hasAny(['callerUid', 'calleeUid', 'createdAt', 'groupId', 'roomId']) &&
+        (!changed.hasAny(['callerCameraOn', 'callerMicMuted']) || request.auth.uid == prev.callerUid) &&
+        (!changed.hasAny(['calleeCameraOn', 'calleeMicMuted']) || request.auth.uid == prev.calleeUid) &&
+        (!changed.hasAny(['videoUpgradeRequesterUid']) ||
+          next.get('videoUpgradeRequesterUid', null) == null ||
+          next.videoUpgradeRequesterUid == request.auth.uid);
     }
 
     function isValidCallStatusTransition(prevStatus, nextStatus) {
@@ -1071,7 +1074,7 @@ service cloud.firestore {
     }
 
     function isValidGroupActiveCall(ac) {
-      return ac is map &&
+      return ac is map && ac.size() <= 12 &&
         ac.keys().hasOnly([
           'callSessionId', 'initiatorUid', 'initiatorName', 'status', 'activeMemberUids',
           'callType', 'hostUid', 'invitedUids', 'participantStates',
@@ -1080,22 +1083,22 @@ service cloud.firestore {
         ac.keys().hasAll([
           'callSessionId', 'initiatorUid', 'initiatorName', 'status', 'activeMemberUids'
         ]) &&
-        isStringLen(ac.callSessionId, 1, 128) &&
-        isStringLen(ac.initiatorUid, 1, 128) &&
-        isOptionalNullableString(ac, 'initiatorName', 0, 40) &&
+        ac.callSessionId is string && ac.callSessionId.size() > 0 && ac.callSessionId.size() <= 128 &&
+        ac.initiatorUid is string && ac.initiatorUid.size() > 0 && ac.initiatorUid.size() <= 128 &&
+        (ac.initiatorName == null || (ac.initiatorName is string && ac.initiatorName.size() <= 40)) &&
         ac.status in ['active', 'ended'] &&
-        isValidUidListMax5(ac.activeMemberUids) &&
-        (!('callType' in ac) || ac.callType == null || ac.callType in ['voice', 'video']) &&
-        isOptionalNullableString(ac, 'hostUid', 0, 128) &&
-        (!('invitedUids' in ac) || ac.invitedUids == null || isValidUidListMax5(ac.invitedUids)) &&
-        isOptionalNullableBoundedMap(ac, 'participantStates', 10) &&
-        isOptionalNullableBoundedMap(ac, 'cameraOnByUid', 10) &&
-        isOptionalNullableBoundedMap(ac, 'micMutedByUid', 10) &&
-        isOptionalNullableString(ac, 'videoUpgradeRequestedBy', 0, 128);
+        ac.activeMemberUids is list && ac.activeMemberUids.size() <= 5 &&
+        (ac.get('callType', null) == null || ac.callType in ['voice', 'video']) &&
+        (ac.get('hostUid', null) == null || (ac.hostUid is string && ac.hostUid.size() <= 128)) &&
+        (ac.get('invitedUids', null) == null || (ac.invitedUids is list && ac.invitedUids.size() <= 5)) &&
+        (ac.get('participantStates', null) == null || (ac.participantStates is map && ac.participantStates.size() <= 10)) &&
+        (ac.get('cameraOnByUid', null) == null || (ac.cameraOnByUid is map && ac.cameraOnByUid.size() <= 10)) &&
+        (ac.get('micMutedByUid', null) == null || (ac.micMutedByUid is map && ac.micMutedByUid.size() <= 10)) &&
+        (ac.get('videoUpgradeRequestedBy', null) == null || (ac.videoUpgradeRequestedBy is string && ac.videoUpgradeRequestedBy.size() <= 128));
     }
 
     function isOptionalNullableGroupActiveCall(d) {
-      return !('activeCall' in d) || d.activeCall == null || isValidGroupActiveCall(d.activeCall);
+      return d.get('activeCall', null) == null || isValidGroupActiveCall(d.activeCall);
     }
 
     function isValidGroupCallSignal(d) {
@@ -1110,7 +1113,7 @@ service cloud.firestore {
         isOptionalNullableTimestamp(d, 'updatedAt');
     }
 
-    function isValidGroup(d) {
+    function isValidGroupFields(d) {
       return d.keys().hasOnly([
           'name', 'creatorUid', 'hostFriendCode', 'maxMembers',
           'memberUids', 'memberNames', 'memberAvatars',
@@ -1123,34 +1126,36 @@ service cloud.firestore {
           'name', 'creatorUid', 'memberUids', 'memberNames', 'memberAvatars',
           'tournamentStatus'
         ]) &&
-        isStringLen(d.name, 1, 40) &&
-        isStringLen(d.creatorUid, 1, 128) &&
-        isOptionalNullableString(d, 'hostFriendCode', 0, 12) &&
-        (!('maxMembers' in d) || d.maxMembers == null || (d.maxMembers is int && d.maxMembers >= 2 && d.maxMembers <= 5)) &&
-        isValidGroupMemberUids(d.memberUids) &&
-        d.memberUids.size() <= d.get('maxMembers', 5) &&
+        d.name is string && d.name.size() > 0 && d.name.size() <= 40 &&
+        d.creatorUid is string && d.creatorUid.size() > 0 && d.creatorUid.size() <= 128 &&
+        (d.get('hostFriendCode', null) == null || (d.hostFriendCode is string && d.hostFriendCode.size() <= 12)) &&
+        d.memberUids is list && d.memberUids.size() >= 1 && d.memberUids.size() <= 5 &&
+        (d.get('maxMembers', null) == null || (d.maxMembers is int && d.maxMembers >= 2 && d.maxMembers <= 5 && d.memberUids.size() <= d.maxMembers)) &&
         d.memberNames is map && d.memberNames.size() <= 10 &&
         d.memberAvatars is map && d.memberAvatars.size() <= 10 &&
         d.tournamentStatus in ['active', 'final_ready', 'completed'] &&
-        isOptionalNullableString(d, 'championUid', 0, 128) &&
-        isOptionalNullableString(d, 'championName', 0, 40) &&
-        isOptionalNullableString(d, 'runnerUpUid', 0, 128) &&
-        isOptionalNullableString(d, 'runnerUpName', 0, 40) &&
-        isOptionalNullableString(d, 'cupName', 0, 80) &&
-        (!('fixtures' in d) || d.fixtures == null || (d.fixtures is list && d.fixtures.size() <= 15)) &&
-        isOptionalNullableBoundedMap(d, 'activeMatch', 15) &&
-        isOptionalNullableGroupActiveCall(d) &&
-        isOptionalNullableBoundedMap(d, 'winsByUid', 10) &&
-        isOptionalNullableBoundedMap(d, 'lossesByUid', 10) &&
-        isOptionalNullableBoundedMap(d, 'drawsByUid', 10) &&
-        isOptionalNullableBoundedMap(d, 'cupsByUid', 10) &&
-        isOptionalNullableString(d, 'lastMessage', 0, 500) &&
-        isOptionalNullableString(d, 'lastSenderUid', 0, 128) &&
-        isOptionalNullableString(d, 'lastSenderName', 0, 40) &&
-        isOptionalNullableTimestamp(d, 'lastMessageAt') &&
-        isOptionalNullableBoundedMap(d, 'clearedAtBy', 10) &&
-        isOptionalNullableTimestamp(d, 'createdAt') &&
-        isOptionalNullableTimestamp(d, 'updatedAt');
+        (d.get('championUid', null) == null || (d.championUid is string && d.championUid.size() <= 128)) &&
+        (d.get('championName', null) == null || (d.championName is string && d.championName.size() <= 40)) &&
+        (d.get('runnerUpUid', null) == null || (d.runnerUpUid is string && d.runnerUpUid.size() <= 128)) &&
+        (d.get('runnerUpName', null) == null || (d.runnerUpName is string && d.runnerUpName.size() <= 40)) &&
+        (d.get('cupName', null) == null || (d.cupName is string && d.cupName.size() <= 80)) &&
+        (d.get('fixtures', null) == null || (d.fixtures is list && d.fixtures.size() <= 15)) &&
+        (d.get('activeMatch', null) == null || (d.activeMatch is map && d.activeMatch.size() <= 15)) &&
+        (d.get('winsByUid', null) == null || (d.winsByUid is map && d.winsByUid.size() <= 10)) &&
+        (d.get('lossesByUid', null) == null || (d.lossesByUid is map && d.lossesByUid.size() <= 10)) &&
+        (d.get('drawsByUid', null) == null || (d.drawsByUid is map && d.drawsByUid.size() <= 10)) &&
+        (d.get('cupsByUid', null) == null || (d.cupsByUid is map && d.cupsByUid.size() <= 10)) &&
+        (d.get('lastMessage', null) == null || (d.lastMessage is string && d.lastMessage.size() <= 500)) &&
+        (d.get('lastSenderUid', null) == null || (d.lastSenderUid is string && d.lastSenderUid.size() <= 128)) &&
+        (d.get('lastSenderName', null) == null || (d.lastSenderName is string && d.lastSenderName.size() <= 40)) &&
+        (d.get('lastMessageAt', null) == null || d.lastMessageAt is timestamp) &&
+        (d.get('clearedAtBy', null) == null || (d.clearedAtBy is map && d.clearedAtBy.size() <= 10)) &&
+        (d.get('createdAt', null) == null || d.createdAt is timestamp) &&
+        (d.get('updatedAt', null) == null || d.updatedAt is timestamp);
+    }
+
+    function isValidGroup(d) {
+      return isValidGroupFields(d) && isOptionalNullableGroupActiveCall(d);
     }
 
     function isValidGroupMessage(d) {
@@ -1666,15 +1671,9 @@ service cloud.firestore {
         request.resource.data.createdAt == request.time;
 
       allow update: if signedIn() &&
-        isValidCall(request.resource.data) &&
         (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid) &&
-        areImmutableFieldsUnchanged(['callerUid', 'calleeUid', 'createdAt', 'groupId', 'roomId']) &&
-        (areImmutableFieldsUnchanged(['callerCameraOn', 'callerMicMuted']) || request.auth.uid == resource.data.callerUid) &&
-        (areImmutableFieldsUnchanged(['calleeCameraOn', 'calleeMicMuted']) || request.auth.uid == resource.data.calleeUid) &&
-        (areImmutableFieldsUnchanged(['videoUpgradeRequesterUid']) ||
-          !('videoUpgradeRequesterUid' in request.resource.data) ||
-          request.resource.data.videoUpgradeRequesterUid == null ||
-          request.resource.data.videoUpgradeRequesterUid == request.auth.uid) &&
+        isValidCall(request.resource.data) &&
+        isValidCallUpdatePermissions(resource.data, request.resource.data) &&
         isValidCallStatusTransition(resource.data.status, request.resource.data.status);
 
       allow delete: if signedIn() && (
@@ -1725,21 +1724,32 @@ service cloud.firestore {
         request.resource.data.creatorUid == request.auth.uid &&
         request.auth.uid in request.resource.data.memberUids;
 
-      allow update: if signedIn()
-        && isValidGroup(request.resource.data)
-        && areImmutableFieldsUnchanged(['creatorUid'])
-        && (
-          areImmutableFieldsUnchanged(['activeCall'])
-          || request.auth.uid in resource.data.memberUids
-        )
-        && (
-          request.auth.uid in resource.data.memberUids
-          || request.auth.uid == resource.data.creatorUid
-          || (
-            request.auth.uid in request.resource.data.memberUids
-            && request.resource.data.memberUids.size() <= resource.data.get('maxMembers', 5)
+      allow update: if signedIn() && (
+        // Fast-path for group voice/video call mutations (immune to legacy fields & low CEL cost)
+        (
+          (request.auth.uid in resource.data.memberUids || request.auth.uid == resource.data.creatorUid) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeCall', 'updatedAt']) &&
+          isOptionalNullableGroupActiveCall(request.resource.data) &&
+          (request.resource.data.get('updatedAt', null) == null || request.resource.data.updatedAt is timestamp)
+        ) || (
+          isValidGroupFields(request.resource.data) &&
+          areImmutableFieldsUnchanged(['creatorUid']) &&
+          (
+            areImmutableFieldsUnchanged(['activeCall']) ||
+            (request.auth.uid in resource.data.memberUids && isOptionalNullableGroupActiveCall(request.resource.data))
+          ) &&
+          (
+            request.auth.uid in resource.data.memberUids ||
+            request.auth.uid == resource.data.creatorUid ||
+            (
+              request.auth.uid in request.resource.data.memberUids &&
+              request.resource.data.memberUids.size() <= (
+                ('maxMembers' in resource.data && resource.data.maxMembers is int) ? resource.data.maxMembers : 5
+              )
+            )
           )
-        );
+        )
+      );
 
       allow delete: if signedIn()
         && (

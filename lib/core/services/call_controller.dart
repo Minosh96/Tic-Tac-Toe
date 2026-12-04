@@ -791,6 +791,7 @@ class CallController extends ChangeNotifier {
   /// Authorized host ends an active group voice/video call for every participant.
   Future<void> endGroupCallForEveryone() async {
     final gid = _groupId;
+    final elapsed = _elapsedSeconds;
     if (!_isGroupCall || gid == null) {
       await endCall(notifyRemote: true);
       return;
@@ -803,6 +804,10 @@ class CallController extends ChangeNotifier {
     } else {
       await voiceCallRepository.endGroupCallForEveryone(gid);
     }
+    await voiceCallRepository.finishGroupCallHistory(
+      groupId: gid,
+      durationSeconds: elapsed,
+    );
     await _cleanupInternal(notifyRemote: false);
   }
 
@@ -1317,6 +1322,9 @@ class CallController extends ChangeNotifier {
       enabled: false,
     );
 
+    final finishedGroupId = _isGroupCall ? _groupId : null;
+    final finishedElapsed = _elapsedSeconds;
+
     final c1 = _active1on1Call;
     _active1on1Call = null;
     final cg = _activeGroupCall;
@@ -1375,6 +1383,12 @@ class CallController extends ChangeNotifier {
     }
     if (cgv != null) {
       await cgv.leaveCall(notifyRemote: notifyRemote);
+    }
+    if (finishedGroupId != null && finishedGroupId.isNotEmpty) {
+      await voiceCallRepository.finishGroupCallHistory(
+        groupId: finishedGroupId,
+        durationSeconds: finishedElapsed,
+      );
     }
   }
 }

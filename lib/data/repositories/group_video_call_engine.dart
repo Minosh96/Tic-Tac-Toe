@@ -249,6 +249,24 @@ class ActiveGroupVideoCall extends ChangeNotifier {
       }
     };
 
+    pc.onConnectionState = (RTCPeerConnectionState state) {
+      if (_disposed || peer.disposed) return;
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        peer.connectionState = 'connected';
+        notifyListeners();
+      } else if (state ==
+          RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        peer.connectionState = 'reconnecting';
+        notifyListeners();
+      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        peer.connectionState = 'reconnecting';
+        notifyListeners();
+        if (isOfferer) {
+          _attemptPeerIceRestart(peer, signalRef);
+        }
+      }
+    };
+
     pc.onIceConnectionState = (RTCIceConnectionState state) {
       if (_disposed || peer.disposed) return;
       switch (state) {
@@ -262,8 +280,11 @@ class ActiveGroupVideoCall extends ChangeNotifier {
           notifyListeners();
           break;
         case RTCIceConnectionState.RTCIceConnectionStateFailed:
-          peer.connectionState = 'disconnected';
+          peer.connectionState = 'reconnecting';
           notifyListeners();
+          if (isOfferer) {
+            _attemptPeerIceRestart(peer, signalRef);
+          }
           break;
         default:
           break;
@@ -506,6 +527,25 @@ class ActiveGroupVideoCall extends ChangeNotifier {
     }
 
     if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _attemptPeerIceRestart(
+    GroupRemotePeer peer,
+    DocumentReference<Map<String, dynamic>> signalRef,
+  ) async {
+    if (_disposed || peer.disposed) return;
+    try {
+      final offer = await peer.pc.createOffer({
+        'iceRestart': true,
+        'offerToReceiveAudio': true,
+        'offerToReceiveVideo': true,
+      });
+      await peer.pc.setLocalDescription(offer);
+      await signalRef.update({
+        'offer': {'sdp': offer.sdp, 'type': offer.type},
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
   }
 
   /// Dynamically scales per-peer outbound video bitrate based on participant count

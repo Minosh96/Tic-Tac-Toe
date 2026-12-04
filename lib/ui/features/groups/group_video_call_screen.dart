@@ -489,10 +489,15 @@ class _GroupVideoCallScreenState extends State<GroupVideoCallScreen> {
         ? widget.myAvatar
         : (group?.memberAvatars[uid] ?? 'fox');
 
+    final remoteCamAllowed = activeCall == null ||
+            !activeCall.cameraOnByUid.containsKey(uid)
+        ? true
+        : activeCall.cameraOnByUid[uid]!;
     final camOn = isMe
         ? handle.cameraOn
-        : ((activeCall?.isCameraOnFor(uid) ?? true) &&
-            (peer != null && (peer.hasVideo || peer.renderer.srcObject != null)));
+        : (remoteCamAllowed &&
+            peer != null &&
+            (peer.hasVideo || peer.renderer.srcObject != null));
     final micMuted = isMe
         ? handle.muted
         : (activeCall?.isMicMutedFor(uid) ?? false);
@@ -1111,6 +1116,31 @@ class _GroupVideoCallScreenState extends State<GroupVideoCallScreen> {
                     padding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
                     child: Column(
                       children: [
+                        if (handle != null &&
+                            active != null &&
+                            participants.length <
+                                (group?.memberUids.length ?? 0).clamp(1, 5))
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              '🔔 ${participants.length} of ${(group?.memberUids.length ?? participants.length).clamp(1, 5)} members joined — waiting for others (up to 5 live video tiles)',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
                         if (_ctrl.soloWaitSecondsRemaining != null)
                           Container(
                             width: double.infinity,

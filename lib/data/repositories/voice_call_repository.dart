@@ -54,35 +54,14 @@ class VoiceCallRepository {
 
   static const MethodChannel _audioChannel = MethodChannel('melow/audio_call');
 
-  /// Default STUN + free public OpenRelay TURN servers so 1-to-1 and 5-way Group
-  /// Video Calls traverse symmetric 4G/5G carrier CGNAT out of the box.
-  /// Custom TURN servers added in Firestore `config/rtc` (`iceServers` array) are
-  /// automatically prioritized ahead of these defaults with zero app update needed.
+  /// Verified live STUN servers. Authenticated TURN servers configured in
+  /// Firestore `config/rtc` (`iceServers` array, e.g. Metered.ca `global.relay.metered.ca`)
+  /// are automatically loaded and prioritized ahead of these STUN servers for 4G/5G CGNAT traversal.
   static const List<Map<String, dynamic>> _defaultIceServers = [
     {'urls': 'stun:stun.l.google.com:19302'},
     {'urls': 'stun:stun1.l.google.com:19302'},
     {'urls': 'stun:stun.cloudflare.com:3478'},
-    {'urls': 'stun:openrelay.metered.ca:80'},
-    {
-      'urls': 'turn:openrelay.metered.ca:80',
-      'username': 'openrelayproject',
-      'credential': 'openrelayproject',
-    },
-    {
-      'urls': 'turn:openrelay.metered.ca:443',
-      'username': 'openrelayproject',
-      'credential': 'openrelayproject',
-    },
-    {
-      'urls': 'turn:openrelay.metered.ca:443?transport=tcp',
-      'username': 'openrelayproject',
-      'credential': 'openrelayproject',
-    },
-    {
-      'urls': 'turns:openrelay.metered.ca:443',
-      'username': 'openrelayproject',
-      'credential': 'openrelayproject',
-    },
+    {'urls': 'stun:stun.relay.metered.ca:80'},
   ];
 
   static const Map<String, dynamic> _audioConstraints = {
@@ -1283,6 +1262,8 @@ class VoiceCallRepository {
 
     if (incomingAlertCallId != null && incomingAlertCallId.isNotEmpty) {
       await updateCallStatus(incomingAlertCallId, 'active');
+    } else if (!shouldRingInvitees) {
+      await _markMyPendingGroupCallAlertActive(group.id, myUid);
     }
 
     if (shouldRingInvitees) {
@@ -1372,6 +1353,67 @@ class VoiceCallRepository {
     } catch (_) {}
 
     await _cancelPendingGroupRingingAlerts(groupId, myUid);
+  }
+
+  Future<void> _markMyPendingGroupCallAlertActive(
+    String groupId,
+    String uid,
+  ) async {
+    try {
+      final incoming = await _db
+          .collection('calls')
+          .where('calleeUid', isEqualTo: uid)
+          .get();
+      for (final doc in incoming.docs) {
+        final d = doc.data();
+        if (d['groupId'] == groupId && d['status'] == 'ringing') {
+          await doc.reference.update({
+            'status': 'active',
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Finalizes group call history documents in `calls` so every completed Group
+  /// Voice Call and Group Video Call appears in Recent Calls with accurate status
+  /// and duration (never left stuck on "Ongoing").
+  Future<void> finishGroupCallHistory({
+    required String groupId,
+    required int durationSeconds,
+  }) async {
+    final uid = _auth.currentUser?.uid;
+    if (uid == null || groupId.isEmpty) return;
+    final safeDuration = durationSeconds.clamp(0, 86400);
+    try {
+      final outDocs = await _db
+          .collection('calls')
+          .where('callerUid', isEqualTo: uid)
+          .get();
+      final inDocs = await _db
+          .collection('calls')
+          .where('calleeUid', isEqualTo: uid)
+          .get();
+      for (final doc in [...outDocs.docs, ...inDocs.docs]) {
+        final d = doc.data();
+        if (d['groupId'] != groupId) continue;
+        final st = d['status'] as String? ?? '';
+        if (st == 'active' || st == 'connecting' || st == 'reconnecting') {
+          await doc.reference.update({
+            'status': 'ended',
+            if (safeDuration > 0) 'durationSeconds': safeDuration,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } else if (st == 'ringing' && d['callerUid'] == uid) {
+          await doc.reference.update({
+            'status': safeDuration > 0 ? 'ended' : 'missed',
+            if (safeDuration > 0) 'durationSeconds': safeDuration,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _cancelPendingGroupRingingAlerts(
@@ -1469,6 +1511,8 @@ class VoiceCallRepository {
     // If answering from an incoming ringing alert doc, mark that ringing alert doc as active.
     if (incomingAlertCallId != null && incomingAlertCallId.isNotEmpty) {
       await updateCallStatus(incomingAlertCallId, 'active');
+    } else if (!shouldRingMembers) {
+      await _markMyPendingGroupCallAlertActive(group.id, myUid);
     }
 
     // Ring all other members in the group so their phones ring and show the incoming Group Call banner!
@@ -1485,6 +1529,7 @@ class VoiceCallRepository {
             'calleeName': memberName,
             'groupId': group.id,
             'groupName': group.name,
+            'callType': 'voice',
             'status': 'ringing',
             'createdAt': FieldValue.serverTimestamp(),
             'updatedAt': FieldValue.serverTimestamp(),

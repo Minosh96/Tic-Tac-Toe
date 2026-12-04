@@ -103,27 +103,66 @@ class _CallHistoryViewState extends State<CallHistoryView> {
             .where((c) => _matchesFilter(c, uid))
             .toList(growable: false);
 
-        // Group consecutive calls with the same peer/group, callType, direction & status
-        final grouped = <_GroupedCallEntry>[];
+        // Deduplicate per-member fan-out records from the same group call session
+        // (e.g., when initiating a 5-member group call creates 4 alert docs within a few seconds),
+        // then group consecutive calls with the same peer/group, callType, direction & status.
+        final deduped = <_GroupedCallEntry>[];
         for (final c in filtered) {
-          final peerKey = c.isGroupCall
-              ? 'grp_${c.groupId}'
-              : '${c.peerUidFor(uid)}_${c.callType}';
           final isOutgoing = c.callerUid == uid;
+          if (c.isGroupCall && isOutgoing) {
+            final existingIdx = deduped.indexWhere((e) {
+              if (!e.isOutgoing || !e.latest.isGroupCall) return false;
+              if (e.latest.groupId != c.groupId || e.latest.callType != c.callType) {
+                return false;
+              }
+              final t1 = e.latest.createdAt;
+              final t2 = c.createdAt;
+              if (t1 == null || t2 == null) return false;
+              return t1.difference(t2).inSeconds.abs() <= 20;
+            });
+            if (existingIdx >= 0) {
+              final existing = deduped[existingIdx];
+              existing.callIds.add(c.callId);
+              // Prefer completed/active record with longest duration over unanswered fan-out docs
+              final existingGood = existing.latest.status == 'ended' ||
+                  existing.latest.status == 'active';
+              final candGood = c.status == 'ended' || c.status == 'active';
+              if ((candGood && !existingGood) ||
+                  (candGood == existingGood &&
+                      c.durationSeconds > existing.latest.durationSeconds)) {
+                deduped[existingIdx] = _GroupedCallEntry(
+                  peerKey: existing.peerKey,
+                  isOutgoing: existing.isOutgoing,
+                  latest: c,
+                  callIds: existing.callIds,
+                );
+              }
+              continue;
+            }
+          }
+
+          final peerKey = c.isGroupCall
+              ? 'grp_${c.groupId}_${c.callType}'
+              : '${c.peerUidFor(uid)}_${c.callType}';
+          deduped.add(
+            _GroupedCallEntry(
+              peerKey: peerKey,
+              isOutgoing: isOutgoing,
+              latest: c,
+              callIds: [c.callId],
+            ),
+          );
+        }
+
+        final grouped = <_GroupedCallEntry>[];
+        for (final item in deduped) {
           if (grouped.isNotEmpty &&
-              grouped.last.peerKey == peerKey &&
-              grouped.last.isOutgoing == isOutgoing &&
-              grouped.last.latest.status == c.status) {
-            grouped.last.callIds.add(c.callId);
+              grouped.last.peerKey == item.peerKey &&
+              grouped.last.isOutgoing == item.isOutgoing &&
+              grouped.last.latest.status == item.latest.status) {
+            grouped.last.callIds.addAll(item.callIds);
           } else {
-            grouped.add(
-              _GroupedCallEntry(
-                peerKey: peerKey,
-                isOutgoing: isOutgoing,
-                latest: c,
-                callIds: [c.callId],
-              ),
-            );
+            grouped.add(item);
           }
         }
 
@@ -237,7 +276,7 @@ class _CallHistoryViewState extends State<CallHistoryView> {
                         const SizedBox(height: 8),
                         Text(
                           _filter == CallHistoryFilter.all
-                              ? 'No recent calls yet.\nStart a voice or video call with a friend!'
+                              ? 'No recent calls yet.\nStart a voice or video call with a friend or group!'
                               : 'No ${_filter.label.toLowerCase()} calls found.',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: scheme.onSurfaceVariant),

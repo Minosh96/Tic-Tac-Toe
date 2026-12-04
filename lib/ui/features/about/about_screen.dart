@@ -27,7 +27,7 @@ class AboutScreen extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Version 4.2.1 (Build 26)',
+            'Version 4.2.2 (Build 27)',
             textAlign: TextAlign.center,
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
@@ -46,6 +46,9 @@ class AboutScreen extends StatelessWidget {
                         ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 10),
+                  const _Bullet(
+                    text: 'Fixed Group Voice & Group Video Call Firestore rule evaluation limit (verified against Firestore Emulator), accurate Group Call history logging & deduplication in Recent Calls, and 5-member live video preview reliability with ICE auto-recovery',
+                  ),
                   const _Bullet(
                     text: 'Fixed video call connection crashes (safe Android renderer teardown, stable video view keys & Unified Plan transceiver binding) and added built-in TURN relay support so 1-to-1 and Group Video Calls display remote video reliably over 4G/5G mobile data',
                   ),
