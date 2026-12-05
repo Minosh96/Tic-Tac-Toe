@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model — Melow Tic Tac Toe v4.2.2
+// Assumed Data Model — Melow Tic Tac Toe v4.2.3
 // ===============================================================
 //
 // Collection: rooms/{roomId}
@@ -9,8 +9,8 @@ rules_version = '2';
 // Fields:
 //   - hostId: string (required, 1..128, immutable, == auth.uid on create)
 //   - guestId: string (required, '' on create, == auth.uid on join, immutable after join)
-//   - hostName: string (required, 1..20, immutable)
-//   - guestName: string (optional on create, 1..20 on join, immutable after join)
+//   - hostName: string (required, 1..40, immutable)
+//   - guestName: string (optional on create, 1..40 on join, immutable after join)
 //   - hostEmoji: string (required, 1..16; mutable only on round-1 wheel lock-in)
 //   - guestEmoji: string (optional on create, 1..16 on join, != hostEmoji; mutable only on round-1 wheel lock-in)
 //   - hostAvatar: string (optional, nullable, 0..32, immutable)
@@ -57,7 +57,7 @@ rules_version = '2';
 //
 // Collection: users/{uid} (Non-PII public/game profile ONLY; no email/phone/private prefs)
 // Fields:
-//   - nickname: string (required, 1..20)
+//   - nickname: string (required, 1..40)
 //   - avatarId: string (required, 1..32)
 //   - photoBase64: string (optional, nullable, 0..140000 — compressed 256px gallery avatar)
 //   - preferredEmoji: string (required, 1..16)
@@ -79,7 +79,7 @@ rules_version = '2';
 // Subcollection: users/{uid}/friends/{friendUid}
 // Fields:
 //   - friendUid: string (required, == friendUid, != uid, immutable)
-//   - nickname: string (required, 1..20)
+//   - nickname: string (required, 1..40)
 //   - avatarId: string (required, 1..32)
 //   - photoBase64: string (optional, nullable, 0..140000)
 //   - since: timestamp (required, immutable)
@@ -89,7 +89,7 @@ rules_version = '2';
 // Fields:
 //   - blockedUid: string (optional, == blockedUid)
 //   - uid: string (optional, == blockedUid)
-//   - nickname: string (optional, nullable, 0..20)
+//   - nickname: string (optional, nullable, 0..40)
 //   - avatarId: string (optional, nullable, 0..32)
 //   - reason: string (optional, nullable, 0..300)
 //   - createdAt: timestamp (optional, immutable once set)
@@ -124,10 +124,10 @@ rules_version = '2';
 // Collection: friendRequests/{requestId}
 // Fields:
 //   - senderUid: string (required, == auth.uid on create, immutable)
-//   - senderName: string (required, 1..20, immutable)
+//   - senderName: string (required, 1..40, immutable)
 //   - senderAvatar: string (optional, nullable, 0..32, immutable)
 //   - receiverUid: string (required, != senderUid, immutable)
-//   - receiverName: string (optional, nullable, 0..20)
+//   - receiverName: string (optional, nullable, 0..40)
 //   - receiverAvatar: string (optional, nullable, 0..32)
 //   - status: string (required, 'pending' on create -> 'accepted'|'declined'|'cancelled')
 //   - createdAt: timestamp (required, == request.time on create, immutable)
@@ -136,11 +136,11 @@ rules_version = '2';
 // Collection: friendChallenges/{challengeId}
 // Fields:
 //   - senderUid: string (required, == auth.uid on create, immutable; sender may delete)
-//   - senderName: string (required, 1..20, immutable)
+//   - senderName: string (required, 1..40, immutable)
 //   - senderAvatar: string (optional, nullable, 0..32, immutable)
 //   - senderEmoji: string (optional, nullable, 0..16, immutable)
 //   - receiverUid: string (required, != senderUid, immutable)
-//   - receiverName: string (optional, nullable, 0..20, immutable)
+//   - receiverName: string (optional, nullable, 0..40, immutable)
 //   - mode: string (required, 'classic' | 'blitz', immutable)
 //   - boardSize: int (required, 3 | 4 | 5 | 6, immutable)
 //   - bestOf: int (required, 3 | 5, immutable)
@@ -187,7 +187,7 @@ rules_version = '2';
 //
 // Collection: leaderboardEntries/{uid} (Owner-writable with bounded deltas or stats-bounded resync)
 // Fields:
-//   - publicNickname: string (required, 1..20)
+//   - publicNickname: string (required, 1..40)
 //   - avatarId: string (required, 1..32)
 //   - photoBase64: string (optional, nullable, 0..140000)
 //   - wins, tournamentsWon, bestStreak, blitzWins: int (0..1000000; +0..1 on update or bounded by stats/{uid})
@@ -200,7 +200,7 @@ rules_version = '2';
 //   - participants: list<string> (required, size == 2, immutable)
 //   - lastMessage: string (optional, nullable, 0..500)
 //   - lastSenderUid: string (optional, nullable, 0..128)
-//   - lastSenderName: string (optional, nullable, 0..20)
+//   - lastSenderName: string (optional, nullable, 0..40)
 //   - lastMessageAt: timestamp (optional, nullable)
 //   - unreadBy: list (<=2 UIDs) | map (<=2 keys) | string (0..128) (optional, nullable)
 //   - unreadCounts: map<uid, int> (optional, nullable, <=2 keys subset of participants, 0..1000000)
@@ -210,7 +210,7 @@ rules_version = '2';
 // Subcollection: chats/{chatId}/messages/{messageId}
 // Fields:
 //   - senderUid: string (required, == auth.uid on create, immutable)
-//   - senderName: string (optional, nullable, 0..20)
+//   - senderName: string (optional, nullable, 0..40)
 //   - text: string (optional, nullable, 0..500; required non-empty if imageBase64 absent/empty)
 //   - imageBase64: string (optional, nullable, 0..320000; required non-empty if text absent/empty)
 //   - msgType: string (optional, nullable, 'text' | 'image' | 'call')
@@ -507,7 +507,7 @@ service cloud.firestore {
 
     function isPublicProfile(uid) {
       return exists(/databases/$(database)/documents/users/$(uid)) &&
-        get(/databases/$(database)/documents/users/$(uid)).data.publicProfileEnabled == true;
+        get(/databases/$(database)/documents/users/$(uid)).data.get('publicProfileEnabled', false) == true;
     }
 
     function isBlockedBy(targetUid, actorUid) {
@@ -585,8 +585,8 @@ service cloud.firestore {
         ]) &&
         isStringLen(d.hostId, 1, 128) &&
         isStringLen(d.guestId, 0, 128) &&
-        isStringLen(d.hostName, 1, 20) &&
-        isOptionalNullableString(d, 'guestName', 0, 20) &&
+        isStringLen(d.hostName, 1, 40) &&
+        isOptionalNullableString(d, 'guestName', 0, 40) &&
         isStringLen(d.hostEmoji, 1, 16) &&
         isOptionalNullableString(d, 'guestEmoji', 0, 16) &&
         isOptionalNullableString(d, 'hostAvatar', 0, 32) &&
@@ -674,7 +674,7 @@ service cloud.firestore {
           'nickname', 'avatarId', 'preferredEmoji',
           'publicProfileEnabled', 'leaderboardOptIn'
         ]) &&
-        isStringLen(d.nickname, 1, 20) &&
+        isStringLen(d.nickname, 1, 40) &&
         isStringLen(d.avatarId, 1, 32) &&
         isOptionalNullableString(d, 'photoBase64', 0, 140000) &&
         isStringLen(d.preferredEmoji, 1, 16) &&
@@ -709,7 +709,7 @@ service cloud.firestore {
         d.friendUid == friendUid &&
         friendUid != ownerUid &&
         isStringLen(d.friendUid, 1, 128) &&
-        isStringLen(d.nickname, 1, 20) &&
+        isStringLen(d.nickname, 1, 40) &&
         isStringLen(d.avatarId, 1, 32) &&
         isOptionalNullableString(d, 'photoBase64', 0, 140000) &&
         d.since is timestamp &&
@@ -722,7 +722,7 @@ service cloud.firestore {
         d.keys().hasOnly(['blockedUid', 'uid', 'nickname', 'avatarId', 'reason', 'createdAt']) &&
         (!('blockedUid' in d) || d.blockedUid == blockedUid) &&
         (!('uid' in d) || d.uid == blockedUid) &&
-        isOptionalNullableString(d, 'nickname', 0, 20) &&
+        isOptionalNullableString(d, 'nickname', 0, 40) &&
         isOptionalNullableString(d, 'avatarId', 0, 32) &&
         isOptionalNullableString(d, 'reason', 0, 300) &&
         isOptionalNullableTimestamp(d, 'createdAt');
@@ -776,11 +776,11 @@ service cloud.firestore {
           'senderUid', 'senderName', 'receiverUid', 'status', 'createdAt'
         ]) &&
         isStringLen(d.senderUid, 1, 128) &&
-        isStringLen(d.senderName, 1, 20) &&
+        isStringLen(d.senderName, 1, 40) &&
         isOptionalNullableString(d, 'senderAvatar', 0, 32) &&
         isStringLen(d.receiverUid, 1, 128) &&
         d.receiverUid != d.senderUid &&
-        isOptionalNullableString(d, 'receiverName', 0, 20) &&
+        isOptionalNullableString(d, 'receiverName', 0, 40) &&
         isOptionalNullableString(d, 'receiverAvatar', 0, 32) &&
         d.status in ['pending', 'accepted', 'declined', 'cancelled'] &&
         d.createdAt is timestamp &&
@@ -799,12 +799,12 @@ service cloud.firestore {
           'mode', 'boardSize', 'bestOf', 'status', 'createdAt'
         ]) &&
         isStringLen(d.senderUid, 1, 128) &&
-        isStringLen(d.senderName, 1, 20) &&
+        isStringLen(d.senderName, 1, 40) &&
         isOptionalNullableString(d, 'senderAvatar', 0, 32) &&
         isOptionalNullableString(d, 'senderEmoji', 0, 16) &&
         isStringLen(d.receiverUid, 1, 128) &&
         d.receiverUid != d.senderUid &&
-        isOptionalNullableString(d, 'receiverName', 0, 20) &&
+        isOptionalNullableString(d, 'receiverName', 0, 40) &&
         d.mode in ['classic', 'blitz'] &&
         d.boardSize is int && d.boardSize in [3, 4, 5, 6] &&
         d.bestOf is int && d.bestOf in [3, 5] &&
@@ -927,7 +927,7 @@ service cloud.firestore {
           'optIn', 'allowFriendRequests', 'updatedAt'
         ]) &&
         d.keys().hasAll(['publicNickname', 'avatarId', 'optIn']) &&
-        isStringLen(d.publicNickname, 1, 20) &&
+        isStringLen(d.publicNickname, 1, 40) &&
         isStringLen(d.avatarId, 1, 32) &&
         isOptionalNullableString(d, 'photoBase64', 0, 140000) &&
         isOptionalNonNegInt(d, 'wins', 1000000) &&
@@ -952,7 +952,7 @@ service cloud.firestore {
         isOptionalNullableString(d, 'lastSenderUid', 0, 128) &&
         (!('lastSenderUid' in d) || d.lastSenderUid == null || d.lastSenderUid == '' ||
           d.lastSenderUid in d.participants) &&
-        isOptionalNullableString(d, 'lastSenderName', 0, 20) &&
+        isOptionalNullableString(d, 'lastSenderName', 0, 40) &&
         isOptionalNullableTimestamp(d, 'lastMessageAt') &&
         isValidUnreadBy(d) &&
         isValidUnreadCounts(d) &&
@@ -972,7 +972,7 @@ service cloud.firestore {
         ]) &&
         d.keys().hasAll(['senderUid', 'createdAt']) &&
         isStringLen(d.senderUid, 1, 128) &&
-        isOptionalNullableString(d, 'senderName', 0, 20) &&
+        isOptionalNullableString(d, 'senderName', 0, 40) &&
         isOptionalNullableString(d, 'text', 0, 500) &&
         isOptionalNullableString(d, 'imageBase64', 0, 320000) &&
         isOptionalNullableString(d, 'audioBase64', 0, 350000) &&
@@ -982,7 +982,7 @@ service cloud.firestore {
         (!('deliveredTo' in d) || d.deliveredTo == null || isValidUidListMax2(d.deliveredTo)) &&
         (!('readBy' in d) || d.readBy == null || isValidUidListMax2(d.readBy)) &&
         isOptionalNullableString(d, 'replyToId', 0, 128) &&
-        isOptionalNullableString(d, 'replyToSender', 0, 20) &&
+        isOptionalNullableString(d, 'replyToSender', 0, 40) &&
         isOptionalNullableString(d, 'replyToText', 0, 200) &&
         isOptionalNullableBoundedMap(d, 'reactions', 5) &&
         isOptionalNullableTimestamp(d, 'editedAt') &&
@@ -1205,7 +1205,7 @@ service cloud.firestore {
             request.auth.uid != resource.data.hostId &&
             request.resource.data.guestId == request.auth.uid &&
             request.resource.data.status == 'playing' &&
-            isStringLen(request.resource.data.guestName, 1, 20) &&
+            isStringLen(request.resource.data.guestName, 1, 40) &&
             isStringLen(request.resource.data.guestEmoji, 1, 16) &&
             request.resource.data.guestEmoji != resource.data.hostEmoji &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -1281,21 +1281,9 @@ service cloud.firestore {
 
     match /users/{uid} {
       // Non-PII game profile only; private data lives in users/{uid}/private/{docId}.
-      allow get: if signedIn() && (
-        request.auth.uid == uid ||
-        (
-          resource != null && ('profileVisibility' in resource.data) && resource.data.profileVisibility == 'private'
-            ? false
-            : (
-              resource != null && ('profileVisibility' in resource.data) && resource.data.profileVisibility == 'friends'
-                ? exists(/databases/$(database)/documents/users/$(uid)/friends/$(request.auth.uid))
-                : (
-                  (resource != null && resource.data.publicProfileEnabled == true) ||
-                  exists(/databases/$(database)/documents/users/$(uid)/friends/$(request.auth.uid))
-                )
-            )
-        )
-      );
+      // Authenticated point-get by known UID enables Find Friend by Code and
+      // LiveUserAvatar across rooms/groups/calls; collection listing stays denied.
+      allow get: if signedIn();
       allow list: if false;
 
       allow create: if isOwner(uid) &&

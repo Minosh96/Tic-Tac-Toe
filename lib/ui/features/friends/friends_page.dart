@@ -832,12 +832,12 @@ class _FriendsPageState extends State<FriendsPage>
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: MelowAvatar(
-                      avatarId: _foundUser!.avatarId,
-                      photoBase64: _foundUser!.photoBase64,
+                      avatarId: _foundUser!.friendsDisplayAvatarId,
+                      photoBase64: _foundUser!.friendsDisplayPhotoBase64,
                       size: 42,
                     ),
                     title: Text(
-                      _foundUser!.nickname,
+                      _foundUser!.friendsDisplayNickname,
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                     subtitle: Text(
@@ -854,7 +854,7 @@ class _FriendsPageState extends State<FriendsPage>
                             target: _foundUser!,
                           );
                           _snack(
-                            'Friend request sent to ${_foundUser!.nickname}!',
+                            'Friend request sent to ${_foundUser!.friendsDisplayNickname}!',
                           );
                           setState(() => _foundUser = null);
                         } catch (e) {

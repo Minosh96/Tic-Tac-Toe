@@ -546,14 +546,14 @@ void main() {
     expect(onCallFriend.formattedPresenceLabel, '🟢 Online');
   });
 
-  testWidgets('AboutScreen shows v4.2.2 branding and Melow Labs credit', (
+  testWidgets('AboutScreen shows v4.2.3 branding and Melow Labs credit', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
       MaterialApp(theme: AppTheme.dark(), home: const AboutScreen()),
     );
     expect(find.text('Melow Tic Tac Toe'), findsOneWidget);
-    expect(find.text('Version 4.2.2 (Build 27)'), findsOneWidget);
+    expect(find.text('Version 4.2.3 (Build 28)'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Developed at Melow Labs'),
       200,

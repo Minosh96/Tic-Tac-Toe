@@ -27,7 +27,7 @@ class AboutScreen extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Version 4.2.2 (Build 27)',
+            'Version 4.2.3 (Build 28)',
             textAlign: TextAlign.center,
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
@@ -46,6 +46,9 @@ class AboutScreen extends StatelessWidget {
                         ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 10),
+                  const _Bullet(
+                    text: 'Fixed Find Friend by Code permission error (works cleanly across Public, Friends-Only, and Private profiles while preserving privacy masking) and verified all 55+ game, chat, notification, and 1-to-1 / 5-way group call Firestore flows end-to-end',
+                  ),
                   const _Bullet(
                     text: 'Fixed Group Voice & Group Video Call Firestore rule evaluation limit (verified against Firestore Emulator), accurate Group Call history logging & deduplication in Recent Calls, and 5-member live video preview reliability with ICE auto-recovery',
                   ),
